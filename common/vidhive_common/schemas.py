@@ -89,6 +89,15 @@ class Heartbeat(BaseModel):
     ram_used_mb: float | None = None
     ram_total_mb: float | None = None
     disk_free_gb: float | None = None
+    disk_total_gb: float | None = None
+    load_avg: float | None = None
+    net_in_bps: float | None = None
+    net_out_bps: float | None = None
+    disk_read_bps: float | None = None
+    disk_write_bps: float | None = None
+    uptime_s: int | None = None
+    errors_total: int = 0
+    retries_total: int = 0
     active_checks: int = 0
     active_downloads: int = 0
     # Live per-video progress, for the dashboard (not persisted).

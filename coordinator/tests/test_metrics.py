@@ -67,3 +67,31 @@ def test_progress_is_idempotent(client, raw_sql):
 
     count = raw_sql("SELECT COUNT(*) FROM items WHERE external_id = 5")[0][0]
     assert count == 1  # no duplicate row despite at-least-once delivery
+
+
+def test_heartbeat_persists_extended_metrics(client, raw_sql):
+    """Disk totals, IO rates, uptime and lifetime counters land in worker_metrics."""
+    wid = _register(client)
+    client.post(
+        f"/api/workers/{wid}/heartbeat",
+        json={
+            "cpu_percent": 10.0,
+            "disk_free_gb": 50.0,
+            "disk_total_gb": 500.0,
+            "load_avg": 0.42,
+            "net_in_bps": 1024.0,
+            "net_out_bps": 512.0,
+            "disk_read_bps": 2048.0,
+            "disk_write_bps": 256.0,
+            "uptime_s": 3720,
+            "errors_total": 3,
+            "retries_total": 11,
+        },
+    )
+    row = raw_sql(
+        "SELECT disk_total_gb, load_avg, net_in_bps, net_out_bps, disk_read_bps,"
+        " disk_write_bps, uptime_s, errors_total, retries_total"
+        " FROM worker_metrics WHERE worker_id=?",
+        (wid,),
+    )[0]
+    assert row == (500.0, 0.42, 1024.0, 512.0, 2048.0, 256.0, 3720, 3, 11)

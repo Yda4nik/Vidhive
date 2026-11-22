@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 from app.checker import Checker
 from app.coordinator_client import CoordinatorClient
@@ -51,6 +52,13 @@ class WorkerRunner:
         self._active_chunk_id: int | None = None
         # external_id -> (title, percent) for downloads in flight; shown on the dashboard.
         self._progress: dict[int, tuple[str | None, float | None]] = {}
+        # Lifetime counters since agent start (reported in the heartbeat).
+        self._errors_total = 0
+        self._retries_total = 0
+        self._started_at = time.monotonic()
+        # Previous psutil counters, to turn cumulative values into per-second rates.
+        self._prev_net: tuple[float, float, float] | None = None   # (t, bytes_in, bytes_out)
+        self._prev_io: tuple[float, float, float] | None = None    # (t, read_bytes, write_bytes)
         # Leaves the VPN route for the direct one when the VPN cannot do the job (see egress.py).
         self.egress = EgressManager()
 
@@ -118,6 +126,9 @@ class WorkerRunner:
             active_checks=self._active_checks,
             active_downloads=self._active_downloads,
             active_chunk_id=self._active_chunk_id,
+            errors_total=self._errors_total,
+            retries_total=self._retries_total,
+            uptime_s=int(time.monotonic() - self._started_at),
             downloads=[
                 DownloadProgress(
                     external_id=i, title=title,
@@ -136,7 +147,34 @@ class WorkerRunner:
             hb.ram_used_mb = round(vm.used / 1048576, 1)
             hb.ram_total_mb = round(vm.total / 1048576, 1)
             path = self.settings.storage_path if os.path.isdir(self.settings.storage_path) else "/"
-            hb.disk_free_gb = round(psutil.disk_usage(path).free / 1073741824, 2)
+            usage = psutil.disk_usage(path)
+            hb.disk_free_gb = round(usage.free / 1073741824, 2)
+            hb.disk_total_gb = round(usage.total / 1073741824, 2)
+            if hasattr(os, "getloadavg"):
+                try:
+                    hb.load_avg = round(os.getloadavg()[0], 2)
+                except OSError:
+                    pass  # e.g. a host without /proc/loadavg
+            now = time.monotonic()
+            try:
+                n = psutil.net_io_counters()
+                dt = now - self._prev_net[0] if self._prev_net else 0.0
+                if self._prev_net and dt >= 1:
+                    hb.net_in_bps = max(0.0, round((n.bytes_recv - self._prev_net[1]) / dt))
+                    hb.net_out_bps = max(0.0, round((n.bytes_sent - self._prev_net[2]) / dt))
+                self._prev_net = (now, n.bytes_recv, n.bytes_sent)
+            except Exception:  # noqa: BLE001 - rates are best-effort
+                pass
+            try:
+                io = psutil.disk_io_counters()
+                dt = now - self._prev_io[0] if self._prev_io else 0.0
+                if self._prev_io and dt >= 1 and io is not None:
+                    hb.disk_read_bps = max(0.0, round((io.read_bytes - self._prev_io[1]) / dt))
+                    hb.disk_write_bps = max(0.0, round((io.write_bytes - self._prev_io[2]) / dt))
+                if io is not None:
+                    self._prev_io = (now, io.read_bytes, io.write_bytes)
+            except Exception:  # noqa: BLE001
+                pass
         except Exception as exc:  # noqa: BLE001 - metrics are best-effort
             log.debug("metrics collection failed: %s", exc)
         return hb
@@ -231,6 +269,7 @@ class WorkerRunner:
             raise
         except Exception as exc:  # noqa: BLE001
             log.warning("id %s failed unexpectedly: %s", external_id, exc)
+            self._errors_total += 1
             return ItemResult(external_id=external_id, status=ItemStatus.FAILED, error=str(exc)[:200])
 
     async def _handle_id(self, external_id: int, template: str | None = None) -> ItemResult:
@@ -266,6 +305,7 @@ class WorkerRunner:
                 except Exception as exc:  # noqa: BLE001 - a failed download is not fatal
                     result.status = ItemStatus.FAILED
                     result.error = str(exc)[:200]
+                    self._errors_total += 1
                 finally:
                     self._active_downloads -= 1
                     self._progress.pop(external_id, None)

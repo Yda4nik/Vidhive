@@ -125,12 +125,16 @@ class Checker:
         probe: Callable[[str], dict | None] | None = None,
         download_fn: Callable[[str, str], tuple[str, dict]] | None = None,
         limiter: AsyncRateLimiter | None = None,
+        retry_hook: Callable[[], None] | None = None,
     ) -> None:
         self.settings = settings
         self.http = http_client
         self._probe = probe or _default_probe
         self._download = download_fn or _default_download
         self.limiter = limiter
+        # Called on every network retry (429 / 5xx / timeout backoff), so the worker
+        # can report a retries_total counter in its heartbeat.
+        self.retry_hook = retry_hook
 
     def _url(self, external_id: int, template: str | None = None) -> str:
         # A link-based template (a full URL, e.g. YouTube) has no {id} placeholder
@@ -169,6 +173,8 @@ class Checker:
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 if attempt >= self.settings.max_retries:
                     return ItemResult(external_id=external_id, status=ItemStatus.RETRY_WAIT, error=str(exc)[:200] or "timeout")
+                if self.retry_hook:
+                    self.retry_hook()
                 await asyncio.sleep(self._backoff(attempt))
                 attempt += 1
                 continue
@@ -177,12 +183,16 @@ class Checker:
             if st == 429:
                 if attempt >= self.settings.max_retries:
                     return ItemResult(external_id=external_id, status=ItemStatus.RATE_LIMITED)
+                if self.retry_hook:
+                    self.retry_hook()
                 await asyncio.sleep(self._retry_after(resp) or self._backoff(attempt))
                 attempt += 1
                 continue
             if st >= 500:
                 if attempt >= self.settings.max_retries:
                     return ItemResult(external_id=external_id, status=ItemStatus.RETRY_WAIT, error=f"http {st}")
+                if self.retry_hook:
+                    self.retry_hook()
                 await asyncio.sleep(self._backoff(attempt))
                 attempt += 1
                 continue

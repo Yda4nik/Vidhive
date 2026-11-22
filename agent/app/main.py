@@ -29,7 +29,11 @@ async def lifespan(app: FastAPI):
     http = httpx.AsyncClient(timeout=settings.check_timeout)
     client = CoordinatorClient(settings.coordinator_url, agent_token=settings.agent_token)
     limiter = AsyncRateLimiter(settings.rate_limit_rps)
-    runner = WorkerRunner(settings, client, Checker(settings, http, limiter=limiter))
+    checker = Checker(settings, http, limiter=limiter)
+    runner = WorkerRunner(settings, client, checker)
+    # Every network retry (429/5xx/timeout backoff) bumps the runner's counter,
+    # which the heartbeat then reports as retries_total.
+    checker.retry_hook = lambda: setattr(runner, "_retries_total", runner._retries_total + 1)
     app.state.runner = runner
     task = asyncio.create_task(runner.run())
     try:
