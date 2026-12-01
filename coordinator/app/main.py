@@ -43,7 +43,7 @@ _METRICS_RETENTION_MINUTES = 30
 # only to this origin. Swagger UI (/docs) loads assets from a CDN, so it is exempt.
 _CSP = (
     "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' data:; media-src 'self'; connect-src 'self'; object-src 'none'; "
+    "img-src 'self' data:; media-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; "
     "base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 )
 _CSP_EXEMPT = ("/docs", "/redoc", "/openapi.json")

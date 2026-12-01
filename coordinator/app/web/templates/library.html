@@ -90,9 +90,10 @@
       <label>Поиск по названию</label>
       <div class="filter-row">
         <input type="text" id="q" value="{{ q }}" placeholder="название или ID"
-               onkeydown="if(event.key==='Enter') setParam('q', this.value)">
-        <span class="btn" onclick="setParam('q', document.getElementById('q').value)">Найти</span>
-        {% if q %}<span class="btn" onclick="setParam('q','')">сброс</span>{% endif %}
+               oninput="scheduleSearch(this.value)"
+               onkeydown="if(event.key==='Enter'){event.preventDefault(); applySearch(this.value);}">
+        <span class="btn" onclick="applySearch(document.getElementById('q').value)">Найти</span>
+        <span class="btn" id="q-reset" onclick="resetSearch()" {% if not q %}hidden{% endif %}>сброс</span>
       </div>
     </div>
   </div>
@@ -190,6 +191,44 @@
     var u = new URL(location.href);
     if (v) u.searchParams.set(k, v); else u.searchParams.delete(k);
     location.href = u.toString();
+  }
+
+  var _searchTimer = null;
+  var _searchAbort = null;
+  function scheduleSearch(val) {
+    clearTimeout(_searchTimer);
+    var resetBtn = document.getElementById("q-reset");
+    if (resetBtn) resetBtn.hidden = !val.trim();
+    _searchTimer = setTimeout(function () { applySearch(val); }, 200);
+  }
+  function resetSearch() {
+    var inp = document.getElementById("q");
+    if (inp) { inp.value = ""; inp.focus(); }
+    var resetBtn = document.getElementById("q-reset");
+    if (resetBtn) resetBtn.hidden = true;
+    applySearch("");
+  }
+  function applySearch(val) {
+    clearTimeout(_searchTimer);
+    var u = new URL(location.href);
+    var trimmed = (val || "").trim();
+    if (trimmed) u.searchParams.set("q", trimmed); else u.searchParams.delete("q");
+    history.replaceState(null, "", u.toString());
+    var resetBtn = document.getElementById("q-reset");
+    if (resetBtn) resetBtn.hidden = !trimmed;
+    if (_searchAbort) _searchAbort.abort();
+    _searchAbort = new AbortController();
+    fetch(u.pathname + u.search, { signal: _searchAbort.signal })
+      .then(function (r) { return r.text(); })
+      .then(function (html) {
+        var doc = new DOMParser().parseFromString(html, "text/html");
+        var nw = doc.getElementById("lib-table"), cur = document.getElementById("lib-table");
+        if (nw && cur) cur.innerHTML = nw.innerHTML;
+        initSelection();
+      })
+      .catch(function (err) {
+        if (err && err.name === "AbortError") return;
+      });
   }
 
   // ---- selection (click / Ctrl / Shift); survives live refreshes ----

@@ -9,6 +9,7 @@ so seeking works.
 from __future__ import annotations
 
 import asyncio
+import json
 import posixpath
 import re
 import secrets
@@ -16,8 +17,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
+import asyncssh
 import httpx
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, or_, select
@@ -35,9 +37,9 @@ from app.api.jobs import (
 from app.api.library import get_or_create_favorites
 from app.api.workers import delete_worker
 from app.db.models import AgentDeployment, Invite, RoleModel, User, UserRole
-from app.services import deployer, deployments, drain, netinfo, supervisor, youtube
+from app.services import deployer, deployments, drain, forecast, netinfo, supervisor, youtube
 from app.services.agent_client import agent_headers, file_url
-from app.services.auth import ROLE_RANK, AccessError, require_role, role_of, seed_roles
+from app.services.auth import ROLE_RANK, AccessError, _owner_id, load_current_user, require_role, role_of, seed_roles
 from app.services.ratelimit import login_limiter
 from app.services.security import DUMMY_HASH, ahash_password, averify_password
 from app.core.config import get_settings
@@ -83,7 +85,7 @@ from app.db.models import (
     WorkerMetric,
 )
 from app.db.session import get_session, get_sessionmaker
-from vidhive_common.enums import ItemStatus, WorkerState
+from vidhive_common.enums import ChunkStatus, ItemStatus, WorkerState
 
 BASE_DIR = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
@@ -109,8 +111,71 @@ def _exact_bytes(num: int | None) -> str:
     return f"{num:,}".replace(",", " ") + " Б"
 
 
+def _human_bps(bps: float | None) -> str:
+    """Readable transfer rate in binary units per second."""
+    if bps is None:
+        return "—"
+    if bps < 1:
+        return "0 Б/с"
+    return f"{_human_size(int(bps))}/с"
+
+
+def _human_ago(dt: datetime | None) -> str:
+    """Short relative time in Russian (e.g. '4 с назад', '2 ч 10 м назад')."""
+    if dt is None:
+        return "—"
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    sec = max(0, int((datetime.now(timezone.utc) - dt).total_seconds()))
+    if sec < 60:
+        return f"{sec} с назад"
+    mins, s = divmod(sec, 60)
+    if mins < 60:
+        return f"{mins} м {s} с назад" if mins < 10 else f"{mins} м назад"
+    hours, m = divmod(mins, 60)
+    if hours < 24:
+        return f"{hours} ч {m} м назад"
+    days, h = divmod(hours, 24)
+    return f"{days} д {h} ч назад"
+
+
+def _human_uptime(sec: int | None) -> str:
+    """Readable uptime from seconds."""
+    if sec is None or sec < 0:
+        return "—"
+    if sec < 60:
+        return f"{sec} с"
+    mins, _ = divmod(sec, 60)
+    if mins < 60:
+        return f"{mins} м"
+    hours, m = divmod(mins, 60)
+    if hours < 24:
+        return f"{hours} ч {m} м"
+    days, h = divmod(hours, 24)
+    return f"{days} д {h} ч"
+
+
+def _human_eta(sec: int | None) -> str:
+    """Readable disk-fill ETA."""
+    if sec is None:
+        return ""
+    if sec <= 60:
+        return "< 1 м"
+    mins = sec // 60
+    if mins < 60:
+        return f"~{mins} м"
+    hours = mins // 60
+    if hours < 24:
+        return f"~{hours} ч"
+    return f"~{hours // 24} д"
+
+
 templates.env.filters["hsize"] = _human_size
 templates.env.filters["bexact"] = _exact_bytes
+templates.env.filters["hbps"] = _human_bps
+templates.env.filters["hago"] = _human_ago
+templates.env.filters["huptime"] = _human_uptime
+templates.env.filters["heta"] = _human_eta
 
 router = APIRouter(tags=["web"])
 
@@ -296,7 +361,71 @@ async def _servers_context(session: AsyncSession) -> dict:
         for w in workers if w.state == "draining"
     }
 
+    # Currently leased chunk per worker (shown in the "ТЕКУЩИЙ БЛОК" row).
+    active_chunks: dict[int, dict] = {}
+    chunk_rows = (
+        await session.execute(
+            select(RangeChunk, Job)
+            .join(Job, Job.id == RangeChunk.job_id)
+            .where(
+                RangeChunk.status == ChunkStatus.LEASED.value,
+                RangeChunk.leased_by.is_not(None),
+            )
+        )
+    ).all()
+    for ch, jb in chunk_rows:
+        active_chunks[ch.leased_by] = {
+            "job_id": jb.id,
+            "job_name": jb.name or f"Задание #{jb.id}",
+            "range_start": ch.range_start,
+            "range_end": ch.range_end,
+            "url": ch.url,
+        }
+
+    # Disk-fill forecast over the last hour of metrics per worker.
+    forecasts: dict[int, dict | None] = {}
+    hour_ago = datetime.now(timezone.utc) - timedelta(hours=1)
+    for w in workers:
+        hist = (
+            await session.execute(
+                select(WorkerMetric)
+                .where(
+                    WorkerMetric.worker_id == w.id,
+                    WorkerMetric.captured_at >= hour_ago,
+                )
+                .order_by(WorkerMetric.captured_at.asc())
+            )
+        ).scalars().all()
+        samples = [
+            (
+                (m.captured_at if m.captured_at.tzinfo else m.captured_at.replace(tzinfo=timezone.utc)).timestamp(),
+                m.disk_total_gb - m.disk_free_gb,
+            )
+            for m in hist
+            if m.disk_total_gb and m.disk_total_gb > 0 and m.disk_free_gb is not None
+        ]
+        last_total = next((m.disk_total_gb for m in reversed(hist) if m.disk_total_gb), 0.0)
+        forecasts[w.id] = forecast.disk_forecast(samples, last_total) if samples and last_total else None
+
     online = sum(1 for w in workers if w.state == "online")
+    active_downloads = sum(
+        (metrics[w.id].active_downloads or 0)
+        for w in workers
+        if w.state == "online" and metrics.get(w.id) is not None
+    )
+    download_bps = sum(
+        (metrics[w.id].net_in_bps or 0.0)
+        for w in workers
+        if w.state == "online" and metrics.get(w.id) is not None
+    )
+    summary = {
+        "total": len(workers),
+        "online": online,
+        "offline": len(workers) - online,
+        "active_downloads": active_downloads,
+        "download_bps": download_bps,
+    }
+
     return {
         "workers": list(workers),
         "metrics": metrics,
@@ -304,6 +433,9 @@ async def _servers_context(session: AsyncSession) -> dict:
         "used_bytes": used_bytes,
         "deployed": deployed,
         "draining": draining,
+        "active_chunks": active_chunks,
+        "forecasts": forecasts,
+        "summary": summary,
         # Redistribution needs at least one other online server to receive the work.
         "can_redistribute": online > 1,
     }
@@ -323,6 +455,154 @@ async def servers_page(
             dependencies=[Depends(require_role("administrator"))])
 async def servers_fragment(request: Request, session: AsyncSession = Depends(get_session)):
     return _page(request, "_servers_table.html", await _servers_context(session))
+
+
+async def _ws_authorize_admin(websocket: WebSocket) -> bool:
+    """Apply the same administrator + public-link policy as HTTP routes."""
+    await load_current_user(websocket)  # type: ignore[arg-type]
+    user = getattr(websocket.state, "user", None)
+    role = getattr(websocket.state, "role", None)
+    if user is None or role != "administrator":
+        return False
+    if get_settings().restrict_public and netinfo.is_public(websocket):
+        mode = (get_settings().public_admin or "none").strip().lower()
+        if mode == "owner":
+            return user.id == await _owner_id()
+        if mode != "any":
+            return False
+    return True
+
+
+@router.websocket("/ws/servers/{worker_id}/ssh")
+async def server_ssh_ws(websocket: WebSocket, worker_id: int):
+    if not await _ws_authorize_admin(websocket):
+        await websocket.close(code=4403)
+        return
+
+    await websocket.accept()
+    try:
+        raw_init = await websocket.receive_text()
+        init = json.loads(raw_init)
+    except (WebSocketDisconnect, json.JSONDecodeError, ValueError):
+        await websocket.close(code=4400)
+        return
+
+    async with get_sessionmaker()() as session:
+        worker = await session.get(Worker, worker_id)
+        if worker is None:
+            await websocket.send_json({"type": "error", "message": "Сервер не найден."})
+            await websocket.close(code=4404)
+            return
+        dep = (
+            await session.execute(
+                select(AgentDeployment).where(AgentDeployment.worker_name == worker.name)
+            )
+        ).scalars().first()
+
+    ssh_host = str(init.get("ssh_host") or (dep.ssh_host if dep else "") or worker.host or "").strip()
+    try:
+        ssh_port = int(init.get("ssh_port") or (dep.ssh_port if dep else 22) or 22)
+    except (TypeError, ValueError):
+        ssh_port = 22
+    ssh_user = str(init.get("ssh_user") or (dep.ssh_user if dep else "") or "root").strip()
+    ssh_password = str(init.get("ssh_password") or "")
+    ssh_key = str(init.get("ssh_key") or "").strip()
+    cols = max(20, min(400, int(init.get("cols") or 80)))
+    rows = max(5, min(200, int(init.get("rows") or 24)))
+
+    if not ssh_host:
+        await websocket.send_json({"type": "error", "message": "Не указан SSH-хост."})
+        await websocket.close(code=4400)
+        return
+    if not ssh_password and not ssh_key:
+        await websocket.send_json({"type": "error", "message": "Укажите пароль или SSH-ключ."})
+        await websocket.close(code=4400)
+        return
+
+    connect_kwargs: dict = {
+        "port": ssh_port,
+        "username": ssh_user,
+        "known_hosts": None,
+        "connect_timeout": 15,
+    }
+    if ssh_password:
+        connect_kwargs["password"] = ssh_password
+    else:
+        try:
+            connect_kwargs["client_keys"] = [asyncssh.import_private_key(ssh_key)]
+        except Exception as exc:  # noqa: BLE001
+            await websocket.send_json({"type": "error", "message": f"Неверный SSH-ключ: {exc}"})
+            await websocket.close(code=4400)
+            return
+
+    try:
+        async with asyncssh.connect(ssh_host, **connect_kwargs) as conn:
+            if dep and dep.host_key_fp:
+                fp = deployer._host_fingerprint(conn)
+                if fp and fp != dep.host_key_fp:
+                    await websocket.send_json({
+                        "type": "error",
+                        "message": "Отпечаток SSH-ключа сервера не совпадает с сохранённым (возможна подмена).",
+                    })
+                    await websocket.close(code=4403)
+                    return
+
+            proc = await conn.create_process(
+                term_type="xterm-256color",
+                term_size=(cols, rows),
+                encoding=None,
+                stderr=asyncssh.STDOUT,
+            )
+            await websocket.send_json({"type": "ready"})
+
+            async def _ssh_to_ws() -> None:
+                while True:
+                    chunk = await proc.stdout.read(4096)
+                    if not chunk:
+                        break
+                    await websocket.send_json({
+                        "type": "output",
+                        "data": chunk.decode("utf-8", errors="replace"),
+                    })
+
+            async def _ws_to_ssh() -> None:
+                while True:
+                    msg = json.loads(await websocket.receive_text())
+                    kind = msg.get("type")
+                    if kind == "input":
+                        data = msg.get("data", "")
+                        if data:
+                            proc.stdin.write(data.encode("utf-8"))
+                    elif kind == "resize":
+                        c = max(20, min(400, int(msg.get("cols") or 80)))
+                        r = max(5, min(200, int(msg.get("rows") or 24)))
+                        proc.change_terminal_size(c, r)
+
+            t1 = asyncio.create_task(_ssh_to_ws())
+            t2 = asyncio.create_task(_ws_to_ssh())
+            done, pending = await asyncio.wait([t1, t2], return_when=asyncio.FIRST_COMPLETED)
+            for t in pending:
+                t.cancel()
+            for t in done:
+                exc = t.exception()
+                if exc and not isinstance(exc, (WebSocketDisconnect, asyncio.CancelledError)):
+                    raise exc
+            try:
+                proc.close()
+            except Exception:  # noqa: BLE001
+                pass
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:  # noqa: BLE001
+        try:
+            await websocket.send_json({"type": "error", "message": f"Ошибка SSH: {exc}"})
+        except Exception:  # noqa: BLE001
+            pass
+    finally:
+        try:
+            await websocket.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 @router.post("/servers/{worker_id}/delete",

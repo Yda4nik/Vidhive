@@ -221,7 +221,7 @@ def test_servers_management_page_renders(client):
     client.post("/api/workers/register", json={"name": "agent-01", "threads": 8})
     r = client.get("/servers")
     assert r.status_code == 200
-    assert "Управление серверами" in r.text
+    assert "Серверы" in r.text
     assert "agent-01" in r.text
 
 

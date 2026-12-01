@@ -1,49 +1,164 @@
-{# Detailed per-server table — re-rendered live on an SSE event. #}
+{# Detailed per-server cards — re-rendered live on an SSE event. #}
 <div id="srv-table">
+  <div class="srv-summary">
+    <div class="srv-stats">
+      <div class="srv-stat"><b>{{ summary.total }}</b><span>всего</span></div>
+      <div class="srv-stat ok"><b>{{ summary.online }}</b><span>на связи</span></div>
+      <div class="srv-stat bad"><b>{{ summary.offline }}</b><span>без связи</span></div>
+      <div class="srv-stat">
+        <b>{{ summary.active_downloads }}</b>
+        <span>загрузок · {{ summary.download_bps|hbps }}</span>
+      </div>
+    </div>
+    <div class="srv-actions">
+      {% if workers %}
+      <select id="ssh-quick-select" aria-label="Выбор сервера для SSH">
+        {% for w in workers %}
+        {% set dep = deployed.get(w.id) %}
+        <option value="{{ w.id }}"
+                data-name="{{ w.name }}"
+                {% if dep %}data-host="{{ dep.ssh_host }}" data-port="{{ dep.ssh_port }}" data-user="{{ dep.ssh_user }}"
+                {% elif w.host %}data-host="{{ w.host }}" data-port="22" data-user="root"{% endif %}>
+          {{ w.name }}
+        </option>
+        {% endfor %}
+      </select>
+      <button type="button" class="btn primary" onclick="openSshFromSelect()">&gt;_ Подключиться по SSH</button>
+      {% endif %}
+      <button type="button" class="btn" onclick="toggleDeployBox()">+ Добавить агента</button>
+    </div>
+  </div>
+
+  <div class="srv-controls">
+    <button type="button" class="link-btn" id="pause-refresh-btn" onclick="toggleRefreshPause()">⏸ Не обновлять страницу</button>
+    <span>·</span>
+    <button type="button" class="link-btn" id="expand-all-btn" onclick="toggleExpandAll()">Развернуть все</button>
+  </div>
+
 {% if workers %}
-  <div style="overflow-x:auto">
-  <table>
-    <thead>
-      <tr>
-        <th>Имя</th><th>Состояние</th><th>Хост</th><th>Версия</th><th>Потоки</th>
-        <th>CPU</th><th>RAM</th><th>Диск своб.</th><th>Видео</th><th>Занято</th>
-        <th>Хранилище</th><th>Последний сигнал</th><th></th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for w in workers %}
-      {% set m = metrics.get(w.id) %}
-      <tr>
-        <td>{{ w.name }}</td>
-        <td>
+  <div class="srv-grid">
+    {% for w in workers %}
+    {% set m = metrics.get(w.id) %}
+    {% set dep = deployed.get(w.id) %}
+    {% set ch = active_chunks.get(w.id) %}
+    {% set fc = forecasts.get(w.id) %}
+    {% set is_online = (w.state == 'online') %}
+    {% set ram_pct = ((m.ram_used_mb / m.ram_total_mb * 100)|round|int) if (is_online and m and m.ram_used_mb is not none and m.ram_total_mb) else none %}
+    {% set disk_pct = (((m.disk_total_gb - m.disk_free_gb) / m.disk_total_gb * 100)|round|int) if (is_online and m and m.disk_free_gb is not none and m.disk_total_gb) else none %}
+    <div class="srv-card" data-worker-id="{{ w.id }}">
+      <div class="srv-card-head">
+        <div class="srv-title">
+          <span class="dot {{ 'ok' if is_online else ('run' if w.state == 'draining' else 'bad') }}"></span>
+          <b>{{ w.name }}</b>
           {% if w.state == 'draining' %}
-            <span class="pill run" title="Его видео скачиваются на другие серверы; он удалится сам, когда у каждого видео появится копия">переносит · осталось {{ draining.get(w.id, 0) }}</span>
+            <span class="pill run" title="Его видео скачиваются на другие серверы; он удалится сам, когда у каждого видео появится копия">переносит · {{ draining.get(w.id, 0) }}</span>
+          {% elif is_online %}
+            <span class="pill ok">на связи</span>
           {% else %}
-            <span class="pill {{ 'ok' if w.state == 'online' else 'bad' }}">{{ w.state }}</span>
+            <span class="pill bad">нет связи</span>
           {% endif %}
-        </td>
-        <td class="muted">{{ w.host or "—" }}</td>
-        <td class="muted">{{ w.agent_version or "—" }}</td>
-        <td>{{ w.threads or "—" }}</td>
-        <td class="muted">{{ (m.cpu_percent ~ "%") if m and m.cpu_percent is not none else "—" }}</td>
-        <td class="muted">{{ ((m.ram_used_mb // 1024) ~ "/" ~ (m.ram_total_mb // 1024) ~ " ГБ") if m and m.ram_total_mb else "—" }}</td>
-        <td class="muted">{{ (m.disk_free_gb ~ " ГБ") if m and m.disk_free_gb is not none else "—" }}</td>
-        <td>{{ videos.get(w.id, 0) }}</td>
-        <td class="muted">{{ used_bytes.get(w.id, 0)|hsize }}</td>
-        <td class="muted" title="{{ w.storage_path or '' }}">{{ w.storage_path or "—" }}</td>
-        <td class="muted">{{ w.last_heartbeat_at.strftime("%Y-%m-%d %H:%M") if w.last_heartbeat_at else "—" }}</td>
-        <td style="white-space:nowrap">
-          {% set dep = deployed.get(w.id) %}
-          <button class="del" title="Удалить сервер"
+        </div>
+        <div class="srv-head-btns">
+          <button type="button" class="btn-sm"
+                  data-id="{{ w.id }}" data-name="{{ w.name }}"
+                  {% if dep %}data-host="{{ dep.ssh_host }}" data-port="{{ dep.ssh_port }}" data-user="{{ dep.ssh_user }}"
+                  {% elif w.host %}data-host="{{ w.host }}" data-port="22" data-user="root"{% endif %}
+                  onclick="openSshForWorker(this)">&gt;_ SSH</button>
+        </div>
+      </div>
+
+      <div class="srv-sub muted tiny">
+        {{ w.host or "—" }} ({{ w.name }}) · связь: {{ w.last_heartbeat_at|hago }}
+      </div>
+
+      <div class="srv-tiles">
+        <div class="srv-tile">
+          <div class="tile-lbl">ПРОЦЕССОР</div>
+          <div class="tile-val">{{ (m.cpu_percent|round|int ~ "%") if (is_online and m and m.cpu_percent is not none) else "—" }}</div>
+          {% if is_online and m and m.cpu_percent is not none %}
+          <div class="tile-bar"><div class="tile-fill" style="width:{{ [m.cpu_percent, 100]|min }}%"></div></div>
+          <div class="tile-sub">{{ ("нагрузка " ~ "%.2f"|format(m.load_avg)) if m.load_avg is not none else "" }}</div>
+          {% else %}
+          <div class="tile-sub"></div>
+          {% endif %}
+        </div>
+
+        <div class="srv-tile">
+          <div class="tile-lbl">ПАМЯТЬ</div>
+          <div class="tile-val">{{ (ram_pct ~ "%") if ram_pct is not none else "—" }}</div>
+          {% if ram_pct is not none %}
+          <div class="tile-bar"><div class="tile-fill" style="width:{{ [ram_pct, 100]|min }}%"></div></div>
+          <div class="tile-sub">
+            {% if m.ram_used_mb >= 1024 %}{{ "%.1f"|format(m.ram_used_mb / 1024) }} ГБ{% else %}{{ "%.1f"|format(m.ram_used_mb) }} МБ{% endif %}
+            из {{ "%.1f"|format(m.ram_total_mb / 1024) }} ГБ
+          </div>
+          {% else %}
+          <div class="tile-sub"></div>
+          {% endif %}
+        </div>
+
+        <div class="srv-tile">
+          <div class="tile-lbl">ДИСК</div>
+          <div class="tile-val">{{ ("%.1f"|format(m.disk_free_gb) ~ " ГБ") if (is_online and m and m.disk_free_gb is not none) else "—" }}</div>
+          {% if is_online and m and m.disk_free_gb is not none %}
+            {% if disk_pct is not none %}
+            <div class="tile-bar"><div class="tile-fill {{ 'warn' if disk_pct >= 85 else '' }}" style="width:{{ [disk_pct, 100]|min }}%"></div></div>
+            {% endif %}
+            <div class="tile-sub">
+              {% if m.disk_total_gb %}свободно из {{ "%.1f"|format(m.disk_total_gb) }} ГБ{% else %}свободно{% endif %}
+              {% if fc %} · полн. {{ fc.eta_s|heta }}{% endif %}
+            </div>
+          {% else %}
+          <div class="tile-sub"></div>
+          {% endif %}
+        </div>
+
+        <div class="srv-tile">
+          <div class="tile-lbl">ЗАГРУЗКИ</div>
+          <div class="tile-val">{{ (m.net_in_bps|hbps) if (is_online and m and m.net_in_bps is not none) else ("0 Б/с" if is_online else "—") }}</div>
+          <div class="tile-sub">
+            {% if is_online %}
+              активных: {{ m.active_downloads if m else 0 }}
+            {% else %}
+              (данные устарели: нет связи)
+            {% endif %}
+          </div>
+        </div>
+      </div>
+
+      <div class="srv-chunk">
+        <span class="tile-lbl">ТЕКУЩИЙ БЛОК</span>
+        <span class="srv-chunk-val">
+          {% if ch %}
+            #{{ ch.job_id }} {{ ch.job_name }} · {{ ch.url or (ch.range_start ~ "–" ~ ch.range_end) }}
+          {% else %}
+            —
+          {% endif %}
+        </span>
+      </div>
+
+      <div class="srv-details" hidden>
+        <div class="srv-kv"><span>Аптайм</span><b>{{ m.uptime_s|huptime if (is_online and m) else "—" }}</b></div>
+        <div class="srv-kv"><span>Версия</span><b>{{ w.agent_version or "—" }}</b></div>
+        <div class="srv-kv"><span>Потоки</span><b>{{ w.threads or "—" }}</b></div>
+        <div class="srv-kv"><span>Видео / Занято</span><b>{{ videos.get(w.id, 0) }} шт. · {{ used_bytes.get(w.id, 0)|hsize }}</b></div>
+        <div class="srv-kv"><span>Сеть (вх / исх)</span><b>{{ (m.net_in_bps|hbps ~ " / " ~ m.net_out_bps|hbps) if (is_online and m) else "—" }}</b></div>
+        <div class="srv-kv"><span>Диск I/O (чт / зап)</span><b>{{ (m.disk_read_bps|hbps ~ " / " ~ m.disk_write_bps|hbps) if (is_online and m) else "—" }}</b></div>
+        <div class="srv-kv"><span>Ошибки / Повторы</span><b>{{ (m.errors_total ~ " / " ~ m.retries_total) if m else "0 / 0" }}</b></div>
+        <div class="srv-kv"><span>Проверки (акт.)</span><b>{{ m.active_checks if (is_online and m) else 0 }}</b></div>
+        <div class="srv-kv full"><span>Хранилище</span><b title="{{ w.storage_path or '' }}">{{ w.storage_path or "—" }}</b></div>
+        <div class="srv-detail-actions">
+          <button type="button" class="btn-sm danger"
                   data-id="{{ w.id }}" data-name="{{ w.name }}" data-videos="{{ videos.get(w.id, 0) }}"
                   data-state="{{ w.state }}"
                   {% if dep %}data-host="{{ dep.ssh_host }}" data-port="{{ dep.ssh_port }}" data-user="{{ dep.ssh_user }}"{% endif %}
-                  onclick="openRemove(this)">🗑</button>
-        </td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+                  onclick="openRemove(this)">🗑 Удалить сервер</button>
+        </div>
+      </div>
+
+      <button type="button" class="srv-more-btn" onclick="toggleCardDetails(this)">Подробнее ▾</button>
+    </div>
+    {% endfor %}
   </div>
 {% else %}
   <p class="empty">Серверы ещё не подключены. Агент регистрируется сам при запуске.</p>

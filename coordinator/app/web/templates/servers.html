@@ -1,10 +1,76 @@
 {% extends "base.html" %}
 {% block title %}Vidhive — серверы{% endblock %}
 {% block content %}
+<link rel="stylesheet" href="/static/xterm/xterm.min.css">
 <style>
-  .del { background:none; border:none; cursor:pointer; font-size:20px; color:var(--bad);
-    padding:2px 8px; border-radius:8px; }
-  .del:hover { background:rgba(224,90,90,.12); }
+  .srv-page-head { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:14px; }
+  .srv-page-head h2 { margin:0; font-size:22px; }
+  .srv-tabs { display:inline-flex; gap:4px; padding:4px; border-radius:10px; background:var(--bar-bg); border:1px solid var(--line); }
+  .srv-tab { padding:6px 14px; border-radius:8px; border:none; background:transparent; color:var(--muted);
+    font:inherit; font-size:13px; font-weight:500; cursor:pointer; }
+  .srv-tab.active { background:var(--card); color:var(--txt); border:1px solid var(--line); }
+
+  .srv-summary { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:16px;
+    padding:14px 18px; border-radius:12px; background:var(--card); border:1px solid var(--line); margin-bottom:10px; }
+  .srv-stats { display:flex; gap:24px; flex-wrap:wrap; align-items:baseline; }
+  .srv-stat { display:flex; flex-direction:column; line-height:1.2; }
+  .srv-stat b { font-size:22px; font-weight:700; }
+  .srv-stat span { font-size:12px; color:var(--muted); margin-top:2px; }
+  .srv-stat.ok b { color:var(--ok); }
+  .srv-stat.bad b { color:var(--bad); }
+  .srv-actions { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .srv-actions select { width:auto; min-width:130px; }
+
+  .srv-controls { display:flex; gap:10px; align-items:center; margin-bottom:14px; font-size:13px; color:var(--muted); }
+  .link-btn { background:none; border:none; padding:0; font:inherit; color:var(--accent); cursor:pointer; }
+  .link-btn:hover { text-decoration:underline; }
+
+  .srv-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(330px, 1fr)); gap:16px; }
+  .srv-card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px;
+    display:flex; flex-direction:column; gap:10px; }
+  .srv-card-head { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .srv-title { display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:wrap; }
+  .srv-title b { font-size:16px; }
+  .dot { width:8px; height:8px; border-radius:50%; flex:0 0 auto; }
+  .dot.ok { background:var(--ok); }
+  .dot.bad { background:var(--bad); }
+  .dot.run { background:var(--accent); }
+  .btn-sm { padding:4px 10px; font-size:12px; border-radius:8px; border:1px solid var(--line);
+    background:var(--btn-bg); color:var(--txt); cursor:pointer; font-family:inherit; }
+  .btn-sm:hover { border-color:var(--accent); }
+  .btn-sm.danger { color:var(--bad); }
+  .btn-sm.danger:hover { border-color:var(--bad); background:rgba(224,90,90,.1); }
+
+  .srv-tiles { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .srv-tile { background:var(--bar-bg); border:1px solid var(--line); border-radius:10px; padding:10px 12px;
+    min-height:82px; display:flex; flex-direction:column; justify-content:space-between; }
+  .tile-lbl { font-size:10px; letter-spacing:.05em; color:var(--muted); font-weight:600; }
+  .tile-val { font-size:18px; font-weight:700; margin:2px 0; }
+  .tile-bar { height:4px; border-radius:4px; background:var(--line); overflow:hidden; margin:4px 0; }
+  .tile-fill { height:100%; background:var(--ok); border-radius:4px; transition:width .25s ease; }
+  .tile-fill.warn { background:var(--bad); }
+  .tile-sub { font-size:11px; color:var(--muted); min-height:14px; }
+
+  .srv-chunk { background:var(--bar-bg); border:1px solid var(--line); border-radius:10px; padding:8px 12px;
+    display:flex; align-items:center; gap:10px; font-size:12px; }
+  .srv-chunk-val { color:var(--txt); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+  .srv-details { border-top:1px solid var(--line); padding-top:10px; display:flex; flex-direction:column; gap:6px; font-size:12px; }
+  .srv-kv { display:flex; justify-content:space-between; gap:10px; }
+  .srv-kv span { color:var(--muted); }
+  .srv-kv b { font-weight:500; text-align:right; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:65%; }
+  .srv-detail-actions { margin-top:6px; display:flex; justify-content:flex-end; }
+  .srv-more-btn { background:none; border:none; border-top:1px solid var(--line); padding:8px 0 0; margin-top:auto;
+    color:var(--accent); font:inherit; font-size:12px; cursor:pointer; text-align:center; width:100%; }
+  .srv-more-btn:hover { text-decoration:underline; }
+
+  .ssh-bar { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; margin-bottom:12px; }
+  .ssh-bar .field { display:flex; flex-direction:column; gap:4px; }
+  .ssh-bar label { margin:0; font-size:12px; color:var(--muted); }
+  #ssh-term-wrap { background:#0b0f19; border:1px solid var(--line); border-radius:10px; padding:8px;
+    height:460px; overflow:hidden; }
+  #ssh-term { width:100%; height:100%; }
+
   .overlay { position:fixed; inset:0; background:rgba(0,0,0,.5); display:none;
     align-items:center; justify-content:center; z-index:50; padding:16px; }
   .overlay.open { display:flex; }
@@ -12,14 +78,8 @@
     padding:22px; max-width:480px; width:100%; }
   .modal h3 { margin:0 0 6px; font-size:17px; }
   .modal p { margin:0 0 16px; color:var(--muted); font-size:14px; }
-  .choice { display:block; width:100%; text-align:left; margin-bottom:10px; padding:12px 14px;
-    border-radius:10px; border:1px solid var(--line); background:var(--btn-bg); color:var(--txt);
-    cursor:pointer; font-size:14px; }
-  .choice:hover:not(:disabled) { border-color:var(--accent); }
-  .choice:disabled { opacity:.45; cursor:not-allowed; }
-  .choice b { display:block; margin-bottom:2px; }
-  .choice .sub { color:var(--muted); font-size:12px; }
-  .choice.danger:hover:not(:disabled) { border-color:var(--bad); }
+  label.radio { display:flex; gap:8px; align-items:flex-start; margin:6px 0; font-size:14px; color:var(--txt); cursor:pointer; }
+  label.radio input { width:auto; margin-top:3px; }
 </style>
 
 {% if error %}
@@ -28,98 +88,150 @@
 </div>
 {% endif %}
 
-<div class="card">
-  <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:12px">
-    <h2 style="margin:0">Управление серверами</h2>
-    <a class="btn" href="/">← на панель</a>
+<div class="srv-page-head">
+  <div>
+    <h2>Серверы</h2>
+    <div class="srv-tabs" style="margin-top:10px">
+      <button type="button" class="srv-tab active" data-tab="servers" onclick="switchTab('servers')">Серверы</button>
+      <button type="button" class="srv-tab" data-tab="ssh" onclick="switchTab('ssh')">SSH-консоль</button>
+    </div>
   </div>
+  <a class="btn" href="/">← на панель</a>
+</div>
+
+<div id="tab-servers">
+  <p class="muted tiny" style="margin:0 0 14px">
+    Здесь вы управляете агентами — программами, которые сайт ставит на рабочие серверы. «На связи» — агент работает и берёт блоки; «нет связи» — сервер выключен или агент остановлен.
+  </p>
+
   {% include "_servers_table.html" %}
+
+  <div class="card" id="deploy-card" style="margin-top:16px">
+    <details id="deploy-details">
+      <summary style="cursor:pointer; font-size:16px; font-weight:600">➕ Добавить сервер (развернуть агента по SSH)</summary>
+      <p class="muted tiny" style="margin-top:10px">
+        Координатор подключится к пустому Linux-серверу по SSH и развернёт на нём агента.
+        Ключ используется один раз и не сохраняется.
+      </p>
+      <form method="post" action="/servers/deploy" id="deploy-form">
+        <div class="row" style="gap:12px; flex-wrap:wrap; align-items:flex-end">
+          <div style="flex:2 1 220px"><label>SSH хост</label>
+            <input type="text" name="ssh_host" id="ssh_host" placeholder="192.168.1.50" required></div>
+          <div style="flex:0 1 90px"><label>Порт</label>
+            <input type="number" name="ssh_port" value="22"></div>
+          <div style="flex:1 1 140px"><label>Пользователь</label>
+            <input type="text" name="ssh_user" value="root"></div>
+        </div>
+        <label>Способ входа</label>
+        <select id="auth-method" onchange="toggleAuth()">
+          <option value="password">Пароль</option>
+          <option value="key">SSH-ключ (PEM)</option>
+        </select>
+        <div id="auth-password">
+          <label>Пароль SSH</label>
+          <input type="password" name="ssh_password" placeholder="пароль root на сервере">
+        </div>
+        <div id="auth-key" hidden>
+          <label>Приватный SSH-ключ (PEM)</label>
+          <textarea name="ssh_key" rows="5" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;..."
+            style="width:100%; padding:8px 10px; border-radius:8px; border:1px solid var(--line);
+            background:var(--input-bg); color:var(--txt); font:12px/1.4 monospace; resize:vertical"></textarea>
+        </div>
+        <div class="row" style="gap:12px; flex-wrap:wrap; align-items:flex-end; margin-top:6px">
+          <div style="flex:1 1 220px"><label>Имя сервера</label>
+            <input type="text" name="worker_name" id="worker_name" placeholder="agent-04" required></div>
+        </div>
+        <details style="margin-top:10px">
+          <summary class="muted tiny" style="cursor:pointer">Дополнительно (можно не менять)</summary>
+          <div class="row" style="gap:12px; flex-wrap:wrap; align-items:flex-end; margin-top:6px">
+            <div style="flex:0 1 100px"><label>Потоки</label>
+              <input type="number" name="threads" value="8"></div>
+          </div>
+          <div class="row" style="gap:12px; flex-wrap:wrap; align-items:flex-end; margin-top:6px">
+            <div style="flex:1 1 320px"><label>Адрес агента (по умолчанию http://&lt;хост&gt;:8100)</label>
+              <input type="text" name="agent_url" id="agent_url" placeholder="http://192.168.1.50:8100"></div>
+          </div>
+          <div class="row" style="gap:12px; flex-wrap:wrap; align-items:flex-end; margin-top:6px">
+            <div style="flex:1 1 320px"><label>Отпечаток SSH-ключа сервера (если знаете)</label>
+              <input type="text" name="host_fingerprint" placeholder="SHA256:…">
+              <span class="muted tiny">Если указать, подключение к чужому серверу не состоится при несовпадении (защита от подмены).
+                Если оставить пустым, отпечаток покажется в журнале и запомнится: снос потом пойдёт только на этот же сервер.</span></div>
+          </div>
+        </details>
+        <div style="margin-top:14px">
+          <input type="submit" class="btn primary" value="Развернуть">
+        </div>
+      </form>
+    </details>
+  </div>
 </div>
 
-<div class="card">
-  <details>
-    <summary style="cursor:pointer; font-size:16px; font-weight:600">➕ Добавить сервер (развернуть агента по SSH)</summary>
-    <p class="muted tiny" style="margin-top:10px">
-      Координатор подключится к пустому Linux-серверу по SSH и развернёт на нём агента.
-      Ключ используется один раз и не сохраняется.
+<div id="tab-ssh" hidden>
+  <div class="card">
+    <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:10px">
+      <h3 style="margin:0; font-size:17px">SSH-консоль управления агентом</h3>
+      <span id="ssh-status" class="pill bad">не подключено</span>
+    </div>
+    <p class="muted tiny" style="margin:0 0 12px">
+      Интерактивная консоль подключается к серверу по SSH через координатор. Пароль и ключ используются только для текущей сессии и не сохраняются.
     </p>
-    <form method="post" action="/servers/deploy" id="deploy-form">
-      <div class="row" style="gap:12px; flex-wrap:wrap; align-items:flex-end">
-        <div style="flex:2 1 220px"><label>SSH хост</label>
-          <input type="text" name="ssh_host" id="ssh_host" placeholder="192.168.1.50" required></div>
-        <div style="flex:0 1 90px"><label>Порт</label>
-          <input type="number" name="ssh_port" value="22"></div>
-        <div style="flex:1 1 140px"><label>Пользователь</label>
-          <input type="text" name="ssh_user" value="root"></div>
+    <div class="ssh-bar">
+      <div class="field" style="flex:1 1 160px">
+        <label>Сервер</label>
+        <select id="ssh-worker" onchange="onSshWorkerChange()">
+          {% for w in workers %}
+          {% set dep = deployed.get(w.id) %}
+          <option value="{{ w.id }}"
+                  data-name="{{ w.name }}"
+                  {% if dep %}data-host="{{ dep.ssh_host }}" data-port="{{ dep.ssh_port }}" data-user="{{ dep.ssh_user }}"
+                  {% elif w.host %}data-host="{{ w.host }}" data-port="22" data-user="root"{% endif %}>
+            {{ w.name }}
+          </option>
+          {% endfor %}
+        </select>
       </div>
-      <label>Способ входа</label>
-      <select id="auth-method" onchange="toggleAuth()">
-        <option value="password">Пароль</option>
-        <option value="key">SSH-ключ (PEM)</option>
-      </select>
-      <div id="auth-password">
+      <div class="field" style="flex:2 1 180px">
+        <label>SSH хост</label>
+        <input type="text" id="con-host" placeholder="192.168.1.50">
+      </div>
+      <div class="field" style="flex:0 1 80px">
+        <label>Порт</label>
+        <input type="number" id="con-port" value="22">
+      </div>
+      <div class="field" style="flex:1 1 110px">
+        <label>Пользователь</label>
+        <input type="text" id="con-user" value="root">
+      </div>
+      <div class="field" style="flex:0 1 110px">
+        <label>Вход</label>
+        <select id="con-auth-mode" onchange="toggleConAuth()">
+          <option value="password">Пароль</option>
+          <option value="key">Ключ (PEM)</option>
+        </select>
+      </div>
+      <div class="field" id="con-pass-wrap" style="flex:1 1 170px">
         <label>Пароль SSH</label>
-        <input type="password" name="ssh_password" placeholder="пароль root на сервере">
+        <input type="password" id="con-password" placeholder="пароль"
+               onkeydown="if(event.key==='Enter') connectSsh()">
       </div>
-      <div id="auth-key" hidden>
-        <label>Приватный SSH-ключ (PEM)</label>
-        <textarea name="ssh_key" rows="5" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;..."
-          style="width:100%; padding:8px 10px; border-radius:8px; border:1px solid var(--line);
-          background:var(--input-bg); color:var(--txt); font:12px/1.4 monospace; resize:vertical"></textarea>
+      <div class="field" style="flex:0 0 auto">
+        <button type="button" class="btn primary" id="ssh-connect-btn" onclick="connectSsh()">Подключиться</button>
+        <button type="button" class="btn" id="ssh-disconnect-btn" onclick="disconnectSsh()" hidden>Отключиться</button>
       </div>
-      <div class="row" style="gap:12px; flex-wrap:wrap; align-items:flex-end; margin-top:6px">
-        <div style="flex:1 1 220px"><label>Имя сервера</label>
-          <input type="text" name="worker_name" id="worker_name" placeholder="agent-04" required></div>
-      </div>
-      <details style="margin-top:10px">
-        <summary class="muted tiny" style="cursor:pointer">Дополнительно (можно не менять)</summary>
-        <div class="row" style="gap:12px; flex-wrap:wrap; align-items:flex-end; margin-top:6px">
-          <div style="flex:0 1 100px"><label>Потоки</label>
-            <input type="number" name="threads" value="8"></div>
-        </div>
-        <div class="row" style="gap:12px; flex-wrap:wrap; align-items:flex-end; margin-top:6px">
-          <div style="flex:1 1 320px"><label>Адрес агента (по умолчанию http://&lt;хост&gt;:8100)</label>
-            <input type="text" name="agent_url" id="agent_url" placeholder="http://192.168.1.50:8100"></div>
-        </div>
-        <div class="row" style="gap:12px; flex-wrap:wrap; align-items:flex-end; margin-top:6px">
-          <div style="flex:1 1 320px"><label>Отпечаток SSH-ключа сервера (если знаете)</label>
-            <input type="text" name="host_fingerprint" placeholder="SHA256:…">
-            <span class="muted tiny">Если указать, подключение к чужому серверу не состоится при несовпадении (защита от подмены).
-              Если оставить пустым, отпечаток покажется в журнале и запомнится: снос потом пойдёт только на этот же сервер.</span></div>
-        </div>
-      </details>
-      <div style="margin-top:14px">
-        <input type="submit" class="btn primary" value="Развернуть">
-      </div>
-    </form>
-  </details>
+    </div>
+    <div id="con-key-wrap" style="margin-bottom:12px" hidden>
+      <label>Приватный SSH-ключ (PEM)</label>
+      <textarea id="con-key" rows="3" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;..."
+        style="width:100%; padding:8px 10px; border-radius:8px; border:1px solid var(--line);
+        background:var(--input-bg); color:var(--txt); font:12px/1.4 monospace; resize:vertical"></textarea>
+    </div>
+    <div id="ssh-term-wrap">
+      <div id="ssh-term"></div>
+    </div>
+  </div>
 </div>
-
-<script>
-  function toggleAuth() {
-    var m = document.getElementById("auth-method").value;
-    document.getElementById("auth-password").hidden = (m !== "password");
-    document.getElementById("auth-key").hidden = (m !== "key");
-  }
-  toggleAuth();
-
-  // Prefill the agent URL from the SSH host (until the admin edits it).
-  (function () {
-    var host = document.getElementById("ssh_host");
-    var agent = document.getElementById("agent_url");
-    var touched = false;
-    if (agent) agent.addEventListener("input", function () { touched = true; });
-    if (host) host.addEventListener("input", function () {
-      if (!touched && host.value.trim()) agent.value = "http://" + host.value.trim() + ":8100";
-    });
-  })();
-</script>
 
 {# One removal dialog — kept outside #srv-table so a live refresh never closes it. #}
-<style>
-  label.radio { display:flex; gap:8px; align-items:flex-start; margin:6px 0; font-size:14px; color:var(--txt); cursor:pointer; }
-  label.radio input { width:auto; margin-top:3px; }
-</style>
 <div class="overlay" id="rm-overlay">
   <div class="modal">
     <h3>Удалить сервер «<span id="rm-name"></span>»?</h3>
@@ -159,11 +271,92 @@
   </div>
 </div>
 
+<script src="/static/xterm/xterm.min.js"></script>
+<script src="/static/xterm/addon-fit.min.js"></script>
 <script>
+  // ---- Tabs ----
+  function switchTab(name) {
+    document.getElementById("tab-servers").hidden = (name !== "servers");
+    document.getElementById("tab-ssh").hidden = (name !== "ssh");
+    document.querySelectorAll(".srv-tab").forEach(function (b) {
+      b.classList.toggle("active", b.dataset.tab === name);
+    });
+    if (name === "ssh") {
+      ensureTerm();
+      if (fitAddon) fitAddon.fit();
+    }
+  }
+
+  function toggleDeployBox() {
+    var det = document.getElementById("deploy-details");
+    if (det) {
+      det.open = true;
+      det.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+
+  // ---- Card details & live-refresh state ----
+  var expandedWorkers = new Set();
+  var expandAllState = false;
+  var refreshPaused = false;
+
+  function applyExpandedState() {
+    document.querySelectorAll(".srv-card").forEach(function (card) {
+      var id = card.dataset.workerId;
+      var open = expandAllState || expandedWorkers.has(id);
+      var det = card.querySelector(".srv-details");
+      var btn = card.querySelector(".srv-more-btn");
+      if (det) det.hidden = !open;
+      if (btn) btn.textContent = open ? "Скрыть ▴" : "Подробнее ▾";
+    });
+    var pauseBtn = document.getElementById("pause-refresh-btn");
+    if (pauseBtn) pauseBtn.textContent = refreshPaused ? "▶ Возобновить обновление" : "⏸ Не обновлять страницу";
+    var expBtn = document.getElementById("expand-all-btn");
+    if (expBtn) expBtn.textContent = expandAllState ? "Свернуть все" : "Развернуть все";
+  }
+
+  function toggleCardDetails(btn) {
+    var card = btn.closest(".srv-card");
+    if (!card) return;
+    var id = card.dataset.workerId;
+    if (expandedWorkers.has(id)) expandedWorkers.delete(id);
+    else expandedWorkers.add(id);
+    expandAllState = false;
+    applyExpandedState();
+  }
+
+  function toggleExpandAll() {
+    expandAllState = !expandAllState;
+    if (!expandAllState) expandedWorkers.clear();
+    applyExpandedState();
+  }
+
+  function toggleRefreshPause() {
+    refreshPaused = !refreshPaused;
+    applyExpandedState();
+  }
+
+  // ---- Deploy form ----
+  function toggleAuth() {
+    var m = document.getElementById("auth-method").value;
+    document.getElementById("auth-password").hidden = (m !== "password");
+    document.getElementById("auth-key").hidden = (m !== "key");
+  }
+  toggleAuth();
+
+  (function () {
+    var host = document.getElementById("ssh_host");
+    var agent = document.getElementById("agent_url");
+    var touched = false;
+    if (agent) agent.addEventListener("input", function () { touched = true; });
+    if (host) host.addEventListener("input", function () {
+      if (!touched && host.value.trim()) agent.value = "http://" + host.value.trim() + ":8100";
+    });
+  })();
+
+  // ---- Remove dialog ----
   var CAN_REDISTRIBUTE = {{ 'true' if can_redistribute else 'false' }};
 
-  // Data arrives via data-* attributes (never interpolated into JS code), so a
-  // hostile server name / host / user can't break out into script.
   function syncRemove() {
     var wipe = document.getElementById("rm-wipe");
     document.getElementById("rm-creds").hidden = !(wipe.checked && !document.getElementById("rm-ssh-box").hidden);
@@ -207,14 +400,156 @@
     vhConfirm(msg).then(function (ok) { if (ok) f.submit(); });
   });
 
-  // Live refresh: swap the table on a real-time event; the dialog stays put.
+  // ---- SSH Web Console ----
+  var term = null;
+  var fitAddon = null;
+  var sshWs = null;
+
+  function ensureTerm() {
+    if (term) return;
+    if (typeof Terminal === "undefined") {
+      document.getElementById("ssh-term").innerHTML = "<p class='muted'>Не удалось загрузить терминал.</p>";
+      return;
+    }
+    term = new Terminal({
+      cursorBlink: true,
+      fontSize: 13,
+      fontFamily: "Consolas, 'Cascadia Mono', monospace",
+      theme: { background: "#0b0f19", foreground: "#e8edf5" }
+    });
+    if (typeof FitAddon !== "undefined") {
+      fitAddon = new FitAddon.FitAddon();
+      term.loadAddon(fitAddon);
+    }
+    term.open(document.getElementById("ssh-term"));
+    if (fitAddon) fitAddon.fit();
+    term.writeln("Выберите сервер, укажите пароль или SSH-ключ и нажмите «Подключиться».");
+    term.onData(function (data) {
+      if (sshWs && sshWs.readyState === WebSocket.OPEN) {
+        sshWs.send(JSON.stringify({ type: "input", data: data }));
+      }
+    });
+    window.addEventListener("resize", function () {
+      if (!document.getElementById("tab-ssh").hidden && fitAddon) {
+        fitAddon.fit();
+        if (sshWs && sshWs.readyState === WebSocket.OPEN) {
+          sshWs.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+        }
+      }
+    });
+  }
+
+  function setSshStatus(text, ok) {
+    var el = document.getElementById("ssh-status");
+    el.textContent = text;
+    el.className = "pill " + (ok ? "ok" : "bad");
+  }
+
+  function toggleConAuth() {
+    var m = document.getElementById("con-auth-mode").value;
+    document.getElementById("con-pass-wrap").hidden = (m !== "password");
+    document.getElementById("con-key-wrap").hidden = (m !== "key");
+  }
+
+  function onSshWorkerChange() {
+    var sel = document.getElementById("ssh-worker");
+    var opt = sel && sel.options[sel.selectedIndex];
+    if (!opt) return;
+    document.getElementById("con-host").value = opt.dataset.host || "";
+    document.getElementById("con-port").value = opt.dataset.port || 22;
+    document.getElementById("con-user").value = opt.dataset.user || "root";
+  }
+  onSshWorkerChange();
+
+  function openSshForWorker(btn) {
+    var d = btn.dataset;
+    var sel = document.getElementById("ssh-worker");
+    if (sel) sel.value = d.id;
+    document.getElementById("con-host").value = d.host || "";
+    document.getElementById("con-port").value = d.port || 22;
+    document.getElementById("con-user").value = d.user || "root";
+    switchTab("ssh");
+    var pass = document.getElementById("con-password");
+    if (pass && !document.getElementById("con-pass-wrap").hidden) pass.focus();
+  }
+
+  function openSshFromSelect() {
+    var sel = document.getElementById("ssh-quick-select");
+    if (!sel) return;
+    var opt = sel.options[sel.selectedIndex];
+    if (!opt) return;
+    openSshForWorker({ dataset: Object.assign({ id: opt.value }, opt.dataset) });
+  }
+
+  function disconnectSsh() {
+    if (sshWs) { sshWs.close(); sshWs = null; }
+  }
+
+  function connectSsh() {
+    var wid = document.getElementById("ssh-worker").value;
+    if (!wid) { vhAlert("Нет доступного сервера."); return; }
+    ensureTerm();
+    disconnectSsh();
+    if (fitAddon) fitAddon.fit();
+    term.clear();
+    term.writeln("Подключение к серверу...");
+    setSshStatus("подключение...", false);
+
+    var proto = location.protocol === "https:" ? "wss:" : "ws:";
+    sshWs = new WebSocket(proto + "//" + location.host + "/ws/servers/" + encodeURIComponent(wid) + "/ssh");
+    document.getElementById("ssh-connect-btn").hidden = true;
+    document.getElementById("ssh-disconnect-btn").hidden = false;
+
+    sshWs.onopen = function () {
+      var mode = document.getElementById("con-auth-mode").value;
+      sshWs.send(JSON.stringify({
+        ssh_host: document.getElementById("con-host").value.trim(),
+        ssh_port: parseInt(document.getElementById("con-port").value || "22", 10),
+        ssh_user: document.getElementById("con-user").value.trim() || "root",
+        ssh_password: mode === "password" ? document.getElementById("con-password").value : "",
+        ssh_key: mode === "key" ? document.getElementById("con-key").value : "",
+        cols: term.cols || 80,
+        rows: term.rows || 24
+      }));
+    };
+    sshWs.onmessage = function (ev) {
+      var msg = JSON.parse(ev.data);
+      if (msg.type === "ready") {
+        setSshStatus("подключено", true);
+        term.focus();
+      } else if (msg.type === "output") {
+        term.write(msg.data);
+      } else if (msg.type === "error") {
+        setSshStatus("ошибка", false);
+        term.writeln("\r\n\x1b[31m" + msg.message + "\x1b[0m");
+      }
+    };
+    sshWs.onclose = function () {
+      setSshStatus("не подключено", false);
+      document.getElementById("ssh-connect-btn").hidden = false;
+      document.getElementById("ssh-disconnect-btn").hidden = true;
+      sshWs = null;
+    };
+  }
+
+  // ---- Live refresh (skips when paused; preserves expanded cards) ----
   window.liveRefresh = function () {
+    if (refreshPaused) return;
+    var quickSel = document.getElementById("ssh-quick-select");
+    var prevQuick = quickSel ? quickSel.value : null;
     fetch("/fragments/servers")
       .then(function (r) { return r.text(); })
       .then(function (html) {
         var doc = new DOMParser().parseFromString(html, "text/html");
         var nw = doc.getElementById("srv-table"), cur = document.getElementById("srv-table");
-        if (nw && cur) cur.innerHTML = nw.innerHTML;
+        if (nw && cur) {
+          cur.innerHTML = nw.innerHTML;
+          if (prevQuick) {
+            var nextSel = document.getElementById("ssh-quick-select");
+            if (nextSel) nextSel.value = prevQuick;
+          }
+          applyExpandedState();
+        }
       });
   };
 </script>

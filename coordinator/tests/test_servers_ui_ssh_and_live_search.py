@@ -1,0 +1,148 @@
+"""Tests for detailed server cards, live library search, and the SSH web console."""
+
+from __future__ import annotations
+
+import json
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from starlette.websockets import WebSocketDisconnect
+
+
+def test_servers_page_renders_detailed_cards(client):
+    w1 = client.post(
+        "/api/workers/register",
+        json={"name": "worker-1", "host": "10.0.0.1", "agent_url": "http://10.0.0.1:8100", "threads": 4},
+    ).json()["id"]
+    client.post(
+        f"/api/workers/{w1}/heartbeat",
+        json={
+            "cpu_percent": 27.0,
+            "load_avg": 0.45,
+            "ram_used_mb": 1024.0,
+            "ram_total_mb": 4096.0,
+            "disk_free_gb": 120.5,
+            "disk_total_gb": 200.0,
+            "net_in_bps": 2048.0,
+            "net_out_bps": 512.0,
+            "disk_read_bps": 1024.0,
+            "disk_write_bps": 256.0,
+            "uptime_s": 7260,
+            "errors_total": 1,
+            "retries_total": 2,
+            "active_downloads": 1,
+        },
+    )
+
+    job = client.post("/api/jobs", json={"range_start": 10, "range_end": 12, "chunk_size": 3}).json()
+    client.post(f"/api/jobs/{job['id']}/start")
+    client.post(f"/api/workers/{w1}/lease", json={"worker_id": w1, "lease_seconds": 120})
+
+    r = client.get("/servers")
+    assert r.status_code == 200
+    body = r.text
+    assert "SSH-консоль" in body
+    assert "worker-1" in body
+    assert "ПРОЦЕССОР" in body
+    assert "27%" in body
+    assert "0.45" in body
+    assert "ПАМЯТЬ" in body
+    assert "ДИСК" in body
+    assert "120.5 ГБ" in body
+    assert "ЗАГРУЗКИ" in body
+    assert "ТЕКУЩИЙ БЛОК" in body
+    assert "10–12" in body
+    assert "Подробнее" in body
+
+    frag = client.get("/fragments/servers")
+    assert frag.status_code == 200
+    assert "worker-1" in frag.text
+
+
+def test_library_live_search_markup_and_filtering(client):
+    r = client.get("/library")
+    assert r.status_code == 200
+    assert "scheduleSearch(this.value)" in r.text
+    assert 'id="q-reset"' in r.text
+
+    job = client.post("/api/jobs", json={"range_start": 1, "range_end": 2, "chunk_size": 2}).json()
+    client.post(f"/api/jobs/{job['id']}/start")
+    wid = client.post("/api/workers/register", json={"name": "w-lib", "agent_url": "http://w:8100"}).json()["id"]
+    lease = client.post(f"/api/workers/{wid}/lease", json={"worker_id": wid, "lease_seconds": 120}).json()
+    client.post(
+        f"/api/workers/{wid}/progress",
+        json={
+            "chunk_id": lease["chunk_id"],
+            "next_id": 3,
+            "items": [
+                {"external_id": 1, "status": "completed", "title": "Python Tutorial"},
+                {"external_id": 2, "status": "completed", "title": "Cooking Show"},
+            ],
+        },
+    )
+
+    filtered = client.get("/library", params={"q": "Python"})
+    assert filtered.status_code == 200
+    assert "Python Tutorial" in filtered.text
+    assert "Cooking Show" not in filtered.text
+
+
+def test_ssh_ws_rejects_unauthenticated(anon_client):
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with anon_client.websocket_connect("/ws/servers/1/ssh"):
+            pass
+    assert exc.value.code == 4403
+
+
+def test_ssh_ws_relays_pty_with_mocked_asyncssh(client):
+    import asyncio
+
+    wid = client.post(
+        "/api/workers/register",
+        json={"name": "ssh-box", "host": "10.0.0.99", "agent_url": "http://10.0.0.99:8100"},
+    ).json()["id"]
+
+    calls = 0
+
+    async def fake_read(_n=4096):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return b"welcome$ "
+        await asyncio.sleep(5)
+        return b""
+
+    fake_stdout = MagicMock()
+    fake_stdout.read = fake_read
+
+    fake_stdin = MagicMock()
+    fake_proc = MagicMock()
+    fake_proc.stdout = fake_stdout
+    fake_proc.stdin = fake_stdin
+    fake_proc.change_terminal_size = MagicMock()
+    fake_proc.close = MagicMock()
+
+    fake_conn = AsyncMock()
+    fake_conn.create_process = AsyncMock(return_value=fake_proc)
+    fake_conn.__aenter__ = AsyncMock(return_value=fake_conn)
+    fake_conn.__aexit__ = AsyncMock(return_value=False)
+
+    with patch("app.web.router.asyncssh.connect", return_value=fake_conn):
+        with client.websocket_connect(f"/ws/servers/{wid}/ssh") as ws:
+            ws.send_text(json.dumps({
+                "ssh_host": "10.0.0.99",
+                "ssh_port": 22,
+                "ssh_user": "root",
+                "ssh_password": "secret",
+                "cols": 100,
+                "rows": 30,
+            }))
+            msg1 = ws.receive_json()
+            assert msg1 == {"type": "ready"}
+            msg2 = ws.receive_json()
+            assert msg2 == {"type": "output", "data": "welcome$ "}
+            ws.send_text(json.dumps({"type": "resize", "cols": 120, "rows": 40}))
+            ws.send_text(json.dumps({"type": "input", "data": "ls\n"}))
+
+    fake_proc.change_terminal_size.assert_called_with(120, 40)
+    fake_stdin.write.assert_called_with(b"ls\n")
