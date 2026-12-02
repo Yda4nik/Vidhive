@@ -51,6 +51,22 @@ Vidhive обходит заданный диапазон числовых иде
 
 Оба режима наполняют единую библиотеку загруженных материалов.
 
+## Быстрая установка в одну команду
+
+Скрипт сам проверит Docker, создаст `deploy/.env` со случайными ключами, соберёт и запустит контейнеры (миграции БД применяются автоматически при старте):
+
+**Linux / macOS:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/Yda4nik/Vidhive/main/install.sh | bash
+```
+
+**Windows (PowerShell, нужен запущенный Docker Desktop):**
+```powershell
+irm https://raw.githubusercontent.com/Yda4nik/Vidhive/main/install.ps1 | iex
+```
+
+Или скачайте архив со страницы [Releases](https://github.com/Yda4nik/Vidhive/releases), распакуйте и запустите `./install.sh` (Linux/macOS) или `powershell -ExecutionPolicy Bypass -File .\install.ps1` (Windows). После запуска откройте `http://localhost:8000`.
+
 ## Статус
 
 ✅ Реализовано и развёрнуто на домашнем стенде: координатор + веб-интерфейс, БД,
