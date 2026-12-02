@@ -18,6 +18,7 @@
         <option value="{{ w.id }}"
                 data-name="{{ w.name }}"
                 {% if dep %}data-host="{{ dep.ssh_host }}" data-port="{{ dep.ssh_port }}" data-user="{{ dep.ssh_user }}"{% if dep.has_creds %} data-has-creds="1"{% endif %}
+                {% elif w.id in docker_console_ids %}data-has-creds="1" data-console="docker"
                 {% elif w.host %}data-host="{{ w.host }}" data-port="22" data-user="root"{% endif %}>
           {{ w.name }}
         </option>
@@ -62,6 +63,7 @@
           <button type="button" class="btn-sm"
                   data-id="{{ w.id }}" data-name="{{ w.name }}"
                   {% if dep %}data-host="{{ dep.ssh_host }}" data-port="{{ dep.ssh_port }}" data-user="{{ dep.ssh_user }}"{% if dep.has_creds %} data-has-creds="1"{% endif %}
+                  {% elif w.id in docker_console_ids %}data-has-creds="1" data-console="docker"
                   {% elif w.host %}data-host="{{ w.host }}" data-port="22" data-user="root"{% endif %}
                   onclick="openSshForWorker(this)">&gt;_ SSH</button>
         </div>

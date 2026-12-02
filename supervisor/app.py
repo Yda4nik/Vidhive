@@ -21,11 +21,12 @@ import json
 import logging
 import os
 import re
+import select
 import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlparse
 
 log = logging.getLogger("vidhive.supervisor")
 
@@ -431,6 +432,100 @@ def set_tunnel(enabled: bool) -> dict:
     return {"ok": ok, "error": msg}
 
 
+_EXEC_ID_RE = re.compile(r"^[0-9a-f]{16,128}$")
+
+
+def open_exec_pty(service: str, cols: int, rows: int) -> tuple[str, socket.socket, bytes]:
+    """Create an interactive root shell exec inside a whitelisted agent container."""
+    if service not in AGENTS:
+        raise ValueError("unknown service")
+    c = find(service)
+    if not is_running(c):
+        raise RuntimeError(f"Контейнер {service} не запущен")
+    cid = c["Id"]
+    status, e = docker(
+        "POST",
+        f"/containers/{cid}/exec",
+        {
+            "Cmd": ["/bin/sh", "-c", "command -v bash >/dev/null 2>&1 && exec bash -i || exec sh -i"],
+            "AttachStdin": True,
+            "AttachStdout": True,
+            "AttachStderr": True,
+            "Tty": True,
+            "User": "root",
+            "Env": ["TERM=xterm-256color"],
+        },
+    )
+    if status != 201 or not isinstance(e, dict) or not e.get("Id"):
+        raise RuntimeError(f"Docker exec create failed ({status})")
+    eid = e["Id"]
+
+    dsock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    dsock.settimeout(15)
+    dsock.connect(SOCK)
+    payload = b'{"Detach":false,"Tty":true}'
+    req = (
+        f"POST /exec/{eid}/start HTTP/1.1\r\n"
+        f"Host: docker\r\n"
+        f"Content-Type: application/json\r\n"
+        f"Connection: Upgrade\r\n"
+        f"Upgrade: tcp\r\n"
+        f"Content-Length: {len(payload)}\r\n\r\n"
+    ).encode() + payload
+    dsock.sendall(req)
+
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        chunk = dsock.recv(4096)
+        if not chunk:
+            dsock.close()
+            raise RuntimeError("Docker exec start closed unexpectedly")
+        buf += chunk
+        if len(buf) > 16384:
+            dsock.close()
+            raise RuntimeError("Docker exec response header too large")
+    head, rest = buf.split(b"\r\n\r\n", 1)
+    if b" 101 " not in head.split(b"\r\n", 1)[0]:
+        dsock.close()
+        raise RuntimeError("Docker exec upgrade failed")
+    dsock.settimeout(None)
+    docker("POST", f"/exec/{eid}/resize?h={rows}&w={cols}")
+    return eid, dsock, rest
+
+
+def resize_exec_pty(exec_id: str, cols: int, rows: int) -> dict:
+    if not _EXEC_ID_RE.match(exec_id):
+        return {"ok": False, "error": "invalid exec_id"}
+    status, _ = docker("POST", f"/exec/{exec_id}/resize?h={rows}&w={cols}")
+    return {"ok": 200 <= status < 300}
+
+
+def _pump_pty(client_sock: socket.socket, docker_sock: socket.socket) -> None:
+    """Relay raw PTY bytes between coordinator TCP socket and Docker Unix socket."""
+    client_sock.settimeout(None)
+    docker_sock.settimeout(None)
+    socks = [client_sock, docker_sock]
+    try:
+        while True:
+            readable, _, _ = select.select(socks, [], [], 30.0)
+            if not readable:
+                continue
+            for src in readable:
+                data = src.recv(4096)
+                if not data:
+                    return
+                dst = docker_sock if src is client_sock else client_sock
+                dst.sendall(data)
+    except OSError:
+        pass
+    finally:
+        for s in (docker_sock,):
+            try:
+                s.close()
+            except OSError:
+                pass
+
+
 def set_vpn(targets: list[str], enabled: bool) -> dict:
     errors = []
     with _lock:
@@ -493,11 +588,42 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         if not self._authorised():
             return self._send(401, {"error": "unauthorized"})
+        parsed = urlparse(self.path)
+        if parsed.path.startswith("/exec/"):
+            service = parsed.path.removeprefix("/exec/").strip("/")
+            qs = parse_qs(parsed.query)
+            cols = max(20, min(400, int((qs.get("cols") or ["80"])[0])))
+            rows = max(5, min(200, int((qs.get("rows") or ["24"])[0])))
+            try:
+                eid, dsock, rest = open_exec_pty(service, cols, rows)
+            except Exception as exc:  # noqa: BLE001
+                return self._send(400, {"ok": False, "error": str(exc)})
+            self.wfile.write(
+                f"HTTP/1.1 101 Switching Protocols\r\n"
+                f"Connection: Upgrade\r\n"
+                f"Upgrade: vidhive-pty\r\n"
+                f"X-Exec-Id: {eid}\r\n\r\n".encode()
+            )
+            self.wfile.flush()
+            if rest:
+                self.connection.sendall(rest)
+            self.close_connection = True
+            _pump_pty(self.connection, dsock)
+            return
         data = self._body()
         try:
-            if self.path == "/tunnel":
+            if parsed.path == "/exec-resize":
+                return self._send(
+                    200,
+                    resize_exec_pty(
+                        str(data.get("exec_id") or ""),
+                        max(20, min(400, int(data.get("cols") or 80))),
+                        max(5, min(200, int(data.get("rows") or 24))),
+                    ),
+                )
+            if parsed.path == "/tunnel":
                 return self._send(200, set_tunnel(bool(data.get("enabled"))))
-            if self.path == "/vpn":
+            if parsed.path == "/vpn":
                 targets = data.get("targets") or list(AGENTS)
                 return self._send(200, set_vpn([str(t) for t in targets], bool(data.get("enabled"))))
         except Exception as exc:  # noqa: BLE001

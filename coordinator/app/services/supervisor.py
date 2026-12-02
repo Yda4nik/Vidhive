@@ -6,6 +6,9 @@ handful of whitelisted actions and demands the shared agent token.
 
 from __future__ import annotations
 
+import asyncio
+from urllib.parse import urlparse
+
 import httpx
 
 from app.core.config import get_settings
@@ -39,3 +42,53 @@ async def set_tunnel(enabled: bool) -> dict:
 
 async def set_vpn(targets: list[str], enabled: bool) -> dict:
     return await _call("POST", "/vpn", {"targets": targets, "enabled": enabled})
+
+
+async def open_exec_pty(
+    service: str, cols: int, rows: int
+) -> tuple[str, asyncio.StreamReader, asyncio.StreamWriter, bytes]:
+    """Open an interactive PTY stream to a whitelisted Docker agent via supervisor."""
+    base = get_settings().supervisor_url.rstrip("/")
+    if not base:
+        raise RuntimeError("Сторож не настроен (VIDHIVE_SUPERVISOR_URL пуст)")
+    u = urlparse(base)
+    host = u.hostname or "supervisor"
+    port = u.port or 8200
+    reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=5.0)
+    token = get_settings().agent_token
+    req = (
+        f"POST /exec/{service}?cols={cols}&rows={rows} HTTP/1.1\r\n"
+        f"Host: {host}:{port}\r\n"
+        f"X-Agent-Token: {token}\r\n"
+        f"Connection: Upgrade\r\n"
+        f"Upgrade: vidhive-pty\r\n\r\n"
+    ).encode("utf-8")
+    writer.write(req)
+    await writer.drain()
+
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        chunk = await asyncio.wait_for(reader.read(4096), timeout=10.0)
+        if not chunk:
+            writer.close()
+            raise RuntimeError("Сторож закрыл соединение")
+        buf += chunk
+        if len(buf) > 16384:
+            writer.close()
+            raise RuntimeError("Слишком большой заголовок ответа сторожа")
+    head, rest = buf.split(b"\r\n\r\n", 1)
+    lines = head.decode("utf-8", errors="replace").split("\r\n")
+    if " 101 " not in lines[0]:
+        writer.close()
+        raise RuntimeError(f"Консоль недоступна ({lines[0]})")
+    exec_id = ""
+    for line in lines[1:]:
+        if line.lower().startswith("x-exec-id:"):
+            exec_id = line.split(":", 1)[1].strip()
+    return exec_id, reader, writer, rest
+
+
+async def resize_exec_pty(exec_id: str, cols: int, rows: int) -> dict:
+    if not exec_id:
+        return {"ok": False}
+    return await _call("POST", "/exec-resize", {"exec_id": exec_id, "cols": cols, "rows": rows})

@@ -413,6 +413,13 @@ async def _servers_context(session: AsyncSession) -> dict:
         forecasts[w.id] = forecast.disk_forecast(samples, last_total) if samples and last_total else None
 
     online = sum(1 for w in workers if w.state == "online")
+    docker_console_ids = {
+        w.id
+        for w in workers
+        if w.id not in deployed
+        and w.name in ("agent-01", "agent-02", "agent-03")
+        and bool(get_settings().supervisor_url)
+    }
     active_downloads = sum(
         (metrics[w.id].active_downloads or 0)
         for w in workers
@@ -437,6 +444,7 @@ async def _servers_context(session: AsyncSession) -> dict:
         "videos": videos,
         "used_bytes": used_bytes,
         "deployed": deployed,
+        "docker_console_ids": docker_console_ids,
         "draining": draining,
         "active_chunks": active_chunks,
         "forecasts": forecasts,
@@ -517,6 +525,66 @@ async def server_ssh_ws(websocket: WebSocket, worker_id: int):
         ssh_password, ssh_key = ssh_vault.decrypt_ssh_secret(dep.ssh_secret_enc)
     cols = max(20, min(400, int(init.get("cols") or 80)))
     rows = max(5, min(200, int(init.get("rows") or 24)))
+
+    if (
+        not provided_creds
+        and dep is None
+        and worker.name in ("agent-01", "agent-02", "agent-03")
+        and get_settings().supervisor_url
+    ):
+        try:
+            exec_id, reader, writer, rest = await supervisor.open_exec_pty(worker.name, cols, rows)
+            await websocket.send_json({"type": "ready"})
+            if rest:
+                await websocket.send_json({"type": "output", "data": rest.decode("utf-8", errors="replace")})
+
+            async def _docker_to_ws() -> None:
+                while True:
+                    chunk = await reader.read(4096)
+                    if not chunk:
+                        break
+                    await websocket.send_json({
+                        "type": "output",
+                        "data": chunk.decode("utf-8", errors="replace"),
+                    })
+
+            async def _ws_to_docker() -> None:
+                while True:
+                    msg = json.loads(await websocket.receive_text())
+                    kind = msg.get("type")
+                    if kind == "input":
+                        data = msg.get("data", "")
+                        if data:
+                            writer.write(data.encode("utf-8"))
+                            await writer.drain()
+                    elif kind == "resize":
+                        c = max(20, min(400, int(msg.get("cols") or 80)))
+                        r = max(5, min(200, int(msg.get("rows") or 24)))
+                        await supervisor.resize_exec_pty(exec_id, c, r)
+
+            t1 = asyncio.create_task(_docker_to_ws())
+            t2 = asyncio.create_task(_ws_to_docker())
+            done, pending = await asyncio.wait([t1, t2], return_when=asyncio.FIRST_COMPLETED)
+            for t in pending:
+                t.cancel()
+            for t in done:
+                exc = t.exception()
+                if exc and not isinstance(exc, (WebSocketDisconnect, asyncio.CancelledError)):
+                    raise exc
+            writer.close()
+        except WebSocketDisconnect:
+            pass
+        except Exception as exc:  # noqa: BLE001
+            try:
+                await websocket.send_json({"type": "error", "message": f"Ошибка консоли: {exc}"})
+            except Exception:  # noqa: BLE001
+                pass
+        finally:
+            try:
+                await websocket.close()
+            except Exception:  # noqa: BLE001
+                pass
+        return
 
     if not ssh_host:
         await websocket.send_json({"type": "error", "message": "Не указан SSH-хост."})
