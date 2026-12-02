@@ -146,3 +146,47 @@ def test_ssh_ws_relays_pty_with_mocked_asyncssh(client):
 
     fake_proc.change_terminal_size.assert_called_with(120, 40)
     fake_stdin.write.assert_called_with(b"ls\n")
+
+
+def test_ssh_ws_saves_and_auto_connects_without_reentering_password(client):
+    import asyncio
+
+    wid = client.post(
+        "/api/workers/register",
+        json={"name": "ssh-auto", "host": "10.0.0.55", "agent_url": "http://10.0.0.55:8100"},
+    ).json()["id"]
+
+    async def fake_read(_n=4096):
+        await asyncio.sleep(5)
+        return b""
+
+    fake_proc = MagicMock()
+    fake_proc.stdout = MagicMock(read=fake_read)
+    fake_proc.stdin = MagicMock()
+    fake_proc.close = MagicMock()
+
+    fake_conn = AsyncMock()
+    fake_conn.create_process = AsyncMock(return_value=fake_proc)
+    fake_conn.__aenter__ = AsyncMock(return_value=fake_conn)
+    fake_conn.__aexit__ = AsyncMock(return_value=False)
+
+    with patch("app.web.router.asyncssh.connect", return_value=fake_conn) as mock_conn:
+        # First connect with password -> saved encrypted in AgentDeployment
+        with client.websocket_connect(f"/ws/servers/{wid}/ssh") as ws:
+            ws.send_text(json.dumps({
+                "ssh_host": "10.0.0.55",
+                "ssh_port": 22,
+                "ssh_user": "root",
+                "ssh_password": "my-secret-password",
+            }))
+            assert ws.receive_json() == {"type": "ready"}
+
+        # /servers now marks the worker with data-has-creds="1"
+        assert 'data-has-creds="1"' in client.get("/servers").text
+
+        # Second connect without password/key -> uses saved encrypted credentials
+        with client.websocket_connect(f"/ws/servers/{wid}/ssh") as ws:
+            ws.send_text(json.dumps({"cols": 80, "rows": 24}))
+            assert ws.receive_json() == {"type": "ready"}
+
+        assert mock_conn.call_args_list[-1].kwargs["password"] == "my-secret-password"

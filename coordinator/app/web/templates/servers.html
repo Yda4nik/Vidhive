@@ -183,7 +183,7 @@
           {% set dep = deployed.get(w.id) %}
           <option value="{{ w.id }}"
                   data-name="{{ w.name }}"
-                  {% if dep %}data-host="{{ dep.ssh_host }}" data-port="{{ dep.ssh_port }}" data-user="{{ dep.ssh_user }}"
+                  {% if dep %}data-host="{{ dep.ssh_host }}" data-port="{{ dep.ssh_port }}" data-user="{{ dep.ssh_user }}"{% if dep.has_creds %} data-has-creds="1"{% endif %}
                   {% elif w.host %}data-host="{{ w.host }}" data-port="22" data-user="root"{% endif %}>
             {{ w.name }}
           </option>
@@ -468,7 +468,13 @@
     document.getElementById("con-host").value = d.host || "";
     document.getElementById("con-port").value = d.port || 22;
     document.getElementById("con-user").value = d.user || "root";
+    document.getElementById("con-password").value = "";
+    document.getElementById("con-key").value = "";
     switchTab("ssh");
+    if (d.hasCreds === "1") {
+      connectSsh();
+      return;
+    }
     var pass = document.getElementById("con-password");
     if (pass && !document.getElementById("con-pass-wrap").hidden) pass.focus();
   }

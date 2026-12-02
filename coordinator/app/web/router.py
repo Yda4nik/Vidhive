@@ -37,7 +37,7 @@ from app.api.jobs import (
 from app.api.library import get_or_create_favorites
 from app.api.workers import delete_worker
 from app.db.models import AgentDeployment, Invite, RoleModel, User, UserRole
-from app.services import deployer, deployments, drain, forecast, netinfo, supervisor, youtube
+from app.services import deployer, deployments, drain, forecast, netinfo, ssh_vault, supervisor, youtube
 from app.services.agent_client import agent_headers, file_url
 from app.services.auth import ROLE_RANK, AccessError, _owner_id, load_current_user, require_role, role_of, seed_roles
 from app.services.ratelimit import login_limiter
@@ -353,7 +353,12 @@ async def _servers_context(session: AsyncSession) -> dict:
     for w in workers:
         d = by_name.get(w.name)
         if d is not None:
-            deployed[w.id] = {"ssh_host": d.ssh_host, "ssh_port": d.ssh_port, "ssh_user": d.ssh_user}
+            deployed[w.id] = {
+                "ssh_host": d.ssh_host,
+                "ssh_port": d.ssh_port,
+                "ssh_user": d.ssh_user,
+                "has_creds": bool(d.ssh_secret_enc),
+            }
 
     # For a draining server: how many of its videos still have no copy elsewhere.
     draining = {
@@ -507,6 +512,9 @@ async def server_ssh_ws(websocket: WebSocket, worker_id: int):
     ssh_user = str(init.get("ssh_user") or (dep.ssh_user if dep else "") or "root").strip()
     ssh_password = str(init.get("ssh_password") or "")
     ssh_key = str(init.get("ssh_key") or "").strip()
+    provided_creds = bool(ssh_password or ssh_key)
+    if not provided_creds and dep and dep.ssh_secret_enc:
+        ssh_password, ssh_key = ssh_vault.decrypt_ssh_secret(dep.ssh_secret_enc)
     cols = max(20, min(400, int(init.get("cols") or 80)))
     rows = max(5, min(200, int(init.get("rows") or 24)))
 
@@ -546,6 +554,35 @@ async def server_ssh_ws(websocket: WebSocket, worker_id: int):
                     })
                     await websocket.close(code=4403)
                     return
+
+            if provided_creds:
+                enc = ssh_vault.encrypt_ssh_secret(ssh_password, ssh_key)
+                if enc:
+                    async with get_sessionmaker()() as session:
+                        if dep is not None:
+                            await session.execute(
+                                AgentDeployment.__table__.update()
+                                .where(AgentDeployment.id == dep.id)
+                                .values(
+                                    ssh_host=ssh_host,
+                                    ssh_port=ssh_port,
+                                    ssh_user=ssh_user,
+                                    ssh_secret_enc=enc,
+                                )
+                            )
+                        else:
+                            session.add(AgentDeployment(
+                                worker_id=worker.id,
+                                worker_name=worker.name,
+                                ssh_host=ssh_host,
+                                ssh_port=ssh_port,
+                                ssh_user=ssh_user,
+                                ssh_secret_enc=enc,
+                                install_dir=_INSTALL_DIR,
+                                service_name=_SERVICE_NAME,
+                                storage_path=worker.storage_path or _DEFAULT_STORAGE,
+                            ))
+                        await session.commit()
 
             proc = await conn.create_process(
                 term_type="xterm-256color",
@@ -718,7 +755,9 @@ async def server_deploy(
     )
     session.add(AgentDeployment(
         worker_name=worker_name, ssh_host=ssh_host.strip(), ssh_port=ssh_port,
-        ssh_user=ssh_user.strip(), install_dir=_INSTALL_DIR, service_name=_SERVICE_NAME,
+        ssh_user=ssh_user.strip(),
+        ssh_secret_enc=ssh_vault.encrypt_ssh_secret(ssh_password, ssh_key),
+        install_dir=_INSTALL_DIR, service_name=_SERVICE_NAME,
         storage_path=storage_path.strip(),
     ))
     await session.commit()
