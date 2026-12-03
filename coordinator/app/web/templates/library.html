@@ -16,12 +16,33 @@
     border-bottom:2px solid var(--accent); }
   .filter > label { margin:0; }
   .filter-row { display:flex; gap:6px; align-items:center; }
-  tbody tr.vid { cursor:default; user-select:none; }
-  tbody tr.vid:hover { background:rgba(124,156,255,.08); }
-  tbody tr.vid.selected { background:rgba(124,156,255,.20); }
+  .vid-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:16px; }
+  .vid-card { border:1px solid var(--line); border-radius:12px; background:var(--bar-bg); overflow:hidden;
+    display:flex; flex-direction:column; cursor:default; user-select:none; transition:border-color .15s, transform .15s; }
+  .vid-card:hover { border-color:var(--accent); transform:translateY(-1px); }
+  .vid-card.selected { border-color:var(--accent); box-shadow:0 0 0 2px rgba(124,156,255,.35); background:rgba(124,156,255,.10); }
+  .vid-thumb { position:relative; aspect-ratio:16/9; background:linear-gradient(135deg, #161d2e, #0d1220); overflow:hidden; display:block; }
+  .vid-thumb img { width:100%; height:100%; object-fit:cover; display:block; }
+  .vid-thumb-fb { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+    color:rgba(255,255,255,.45); font-size:34px; background:radial-gradient(circle at center, rgba(124,156,255,.18), transparent 70%); }
+  .vid-dur { position:absolute; right:8px; bottom:8px; background:rgba(0,0,0,.78); color:#fff;
+    font-size:11px; font-weight:600; padding:2px 6px; border-radius:5px; line-height:1.3; }
+  .vid-src { position:absolute; left:8px; top:8px; background:rgba(0,0,0,.65); color:#e8edf5;
+    font-size:10px; padding:2px 6px; border-radius:5px; text-transform:uppercase; letter-spacing:.03em; }
+  .vid-sel-mark { position:absolute; right:8px; top:8px; width:22px; height:22px; border-radius:50%;
+    background:var(--accent); color:var(--on-accent); font-size:12px; font-weight:700;
+    display:none; align-items:center; justify-content:center; }
+  .vid-card.selected .vid-sel-mark { display:flex; }
+  .vid-body { padding:10px 12px 12px; display:flex; flex-direction:column; gap:6px; flex:1; }
+  .vid-title { font-weight:600; font-size:14px; line-height:1.35; color:var(--txt); text-decoration:none;
+    display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .vid-title:hover { color:var(--accent); }
+  .vid-meta { font-size:12px; color:var(--muted); display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  .vid-actions { margin-top:auto; padding-top:6px; display:flex; align-items:center; justify-content:space-between; gap:6px; }
+  .vid-actions-right { display:flex; align-items:center; gap:2px; }
   .bulkbar { display:none; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:14px;
     padding:10px 14px; background:var(--card); border:1px solid var(--accent); border-radius:10px; }
-  .star, .del { background:none; border:none; cursor:pointer; font-size:22px; padding:2px 8px;
+  .star, .del { background:none; border:none; cursor:pointer; font-size:20px; padding:2px 7px;
     border-radius:8px; vertical-align:middle; }
   .star { color:var(--accent); }
   .del { color:var(--bad); }
@@ -118,29 +139,41 @@
  {% else %}
  <div id="lib-table">
   {% if items %}
-    <table>
-      <thead>
-        <tr><th>Название</th><th>Источник</th><th>Длит.</th><th>Размер</th><th>Сервер</th><th></th></tr>
-      </thead>
-      <tbody>
-        {% for it in items %}
-        <tr class="vid" data-id="{{ it.id }}">
-          <td>{{ it.title }} <span class="muted tiny">#{{ it.external_id }}</span></td>
-          <td class="muted">{{ it.source }}</td>
-          <td class="muted">{{ it.duration }}</td>
-          <td class="muted">{{ it.size_bytes|hsize }}{% if it.size_bytes %}<div class="tiny">{{ it.size_bytes|bexact }}</div>{% endif %}</td>
-          <td class="muted">{{ it.worker or "—" }}</td>
-          <td style="white-space:nowrap">
-            {% if can_edit %}<button class="star" title="В избранное" onclick="toggleFav({{ it.id }}, {{ 'true' if it.fav else 'false' }}, event)">{{ '★' if it.fav else '☆' }}</button>{% endif %}
-            <a class="btn" href="/player/{{ it.id }}" onclick="event.stopPropagation()">▶ смотреть</a>
-            {% if can_edit %}<button class="del" title="Удалить" onclick="delOne({{ it.id }}, event)">🗑</button>{% endif %}
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-    <p class="muted tiny" style="margin-top:10px">
-      Клик — выбрать · Ctrl+клик — добавить к выбору · Shift+клик — выбрать диапазон
+    <div class="vid-grid">
+      {% for it in items %}
+      <div class="vid-card vid" data-id="{{ it.id }}">
+        <a class="vid-thumb" href="/player/{{ it.id }}" onclick="if(event.ctrlKey||event.metaKey||event.shiftKey){event.preventDefault();}else{event.stopPropagation();}">
+          <img src="/thumb/{{ it.id }}" alt="" loading="lazy"
+               onerror="this.hidden=true; this.nextElementSibling.hidden=false;">
+          <div class="vid-thumb-fb" hidden><span>▶</span></div>
+          {% if it.source and it.source != '—' %}<span class="vid-src">{{ it.source }}</span>{% endif %}
+          {% if it.duration and it.duration != '—' %}<span class="vid-dur">{{ it.duration }}</span>{% endif %}
+          <span class="vid-sel-mark">✓</span>
+        </a>
+        <div class="vid-body">
+          <a class="vid-title" href="/player/{{ it.id }}" onclick="event.stopPropagation()" title="{{ it.title }}">{{ it.title }}</a>
+          <div class="vid-meta">
+            <span>#{{ it.external_id }}</span>
+            <span>·</span>
+            <span title="{{ it.size_bytes|bexact if it.size_bytes else '' }}">{{ it.size_bytes|hsize }}</span>
+            <span>·</span>
+            <span>{{ it.worker or "—" }}</span>
+          </div>
+          <div class="vid-actions">
+            <a class="btn" style="padding:4px 10px; font-size:12px" href="/player/{{ it.id }}" onclick="event.stopPropagation()">▶ смотреть</a>
+            {% if can_edit %}
+            <div class="vid-actions-right">
+              <button class="star" title="В избранное" onclick="toggleFav({{ it.id }}, {{ 'true' if it.fav else 'false' }}, event)">{{ '★' if it.fav else '☆' }}</button>
+              <button class="del" title="Удалить" onclick="delOne({{ it.id }}, event)">🗑</button>
+            </div>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    <p class="muted tiny" style="margin-top:12px">
+      Клик по карточке — выбрать · Ctrl+клик — добавить к выбору · Shift+клик — выбрать диапазон
     </p>
   {% else %}
     <p class="empty">
@@ -244,7 +277,7 @@
   function clearSel() { selected.clear(); anchor = null; renderSel(); }
 
   function initSelection() {
-    rows = Array.prototype.slice.call(document.querySelectorAll("tr.vid"));
+    rows = Array.prototype.slice.call(document.querySelectorAll(".vid"));
     rows.forEach(function (r, i) {
       r.onclick = function (e) {                          // onclick: re-init never stacks handlers
         if (e.target.closest("a,button,select")) return;  // let controls act

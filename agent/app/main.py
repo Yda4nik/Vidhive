@@ -80,6 +80,37 @@ def create_app() -> FastAPI:
                 return FileResponse(candidate)
         raise HTTPException(status_code=404, detail="file not found on this agent")
 
+    @app.get("/thumb/{external_id}", dependencies=[Depends(require_token)])
+    async def get_thumb(external_id: int):
+        """Serve a cached JPEG thumbnail extracted from the video via ffmpeg."""
+        directory = target_dir(settings.storage_path, external_id)
+        video = next(
+            (c for c in sorted(directory.glob("video.*")) if c.suffix != ".part"),
+            None,
+        )
+        if video is None:
+            raise HTTPException(status_code=404, detail="file not found on this agent")
+
+        thumb = directory / "thumb.jpg"
+        if not thumb.exists() or thumb.stat().st_size == 0 or thumb.stat().st_mtime < video.stat().st_mtime:
+            for seek in ("2", "0"):
+                proc = await asyncio.create_subprocess_exec(
+                    "ffmpeg", "-y", "-loglevel", "error", "-ss", seek,
+                    "-i", str(video), "-vframes", "1", "-vf", "scale=480:-2", "-q:v", "4", str(thumb),
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.DEVNULL,
+                )
+                await proc.wait()
+                if thumb.exists() and thumb.stat().st_size > 0:
+                    break
+        if thumb.exists() and thumb.stat().st_size > 0:
+            return FileResponse(
+                thumb,
+                media_type="image/jpeg",
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
+        raise HTTPException(status_code=404, detail="thumbnail unavailable")
+
     @app.delete("/files/{external_id}", dependencies=[Depends(require_token)])
     async def delete_file(external_id: int) -> dict:
         """Delete the stored video directory for this identifier (frees disk)."""

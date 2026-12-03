@@ -29,6 +29,10 @@ def file_url(agent_url: str, external_id: int) -> str:
     return f"{agent_url.rstrip('/')}/files/{int(external_id)}"
 
 
+def thumb_url(agent_url: str, external_id: int) -> str:
+    return f"{agent_url.rstrip('/')}/thumb/{int(external_id)}"
+
+
 def validate_agent_url(url: str | None) -> str | None:
     """Return a human-readable error if ``url`` is not an acceptable agent address."""
     if not url:

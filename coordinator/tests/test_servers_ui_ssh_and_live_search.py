@@ -190,3 +190,36 @@ def test_ssh_ws_saves_and_auto_connects_without_reentering_password(client):
             assert ws.receive_json() == {"type": "ready"}
 
         assert mock_conn.call_args_list[-1].kwargs["password"] == "my-secret-password"
+
+
+def test_library_renders_youtube_grid_and_thumb_proxy(client):
+    job = client.post("/api/jobs", json={"range_start": 10, "range_end": 10, "chunk_size": 1}).json()
+    client.post(f"/api/jobs/{job['id']}/start")
+    wid = client.post("/api/workers/register", json={"name": "w-grid", "agent_url": "http://w-grid:8100"}).json()["id"]
+    lease = client.post(f"/api/workers/{wid}/lease", json={"worker_id": wid, "lease_seconds": 120}).json()
+    client.post(
+        f"/api/workers/{wid}/progress",
+        json={
+            "chunk_id": lease["chunk_id"],
+            "next_id": 11,
+            "items": [{"external_id": 10, "status": "completed", "title": "Grid Clip"}],
+        },
+    )
+
+    r = client.get("/library")
+    assert r.status_code == 200
+    assert 'class="vid-grid"' in r.text
+    assert 'src="/thumb/' in r.text
+    assert "Grid Clip" in r.text
+
+    fake_resp = MagicMock(status_code=200, content=b"\xff\xd8\xff\xe0jpeg")
+    fake_http = AsyncMock()
+    fake_http.get = AsyncMock(return_value=fake_resp)
+    fake_http.__aenter__ = AsyncMock(return_value=fake_http)
+    fake_http.__aexit__ = AsyncMock(return_value=False)
+
+    with patch("app.web.router.httpx.AsyncClient", return_value=fake_http):
+        tr = client.get("/thumb/1")
+    assert tr.status_code == 200
+    assert tr.headers["content-type"] == "image/jpeg"
+    assert tr.content == b"\xff\xd8\xff\xe0jpeg"

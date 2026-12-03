@@ -20,7 +20,7 @@ from urllib.parse import quote, urlparse
 import asyncssh
 import httpx
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,7 +38,7 @@ from app.api.library import get_or_create_favorites
 from app.api.workers import delete_worker
 from app.db.models import AgentDeployment, Invite, RoleModel, User, UserRole
 from app.services import deployer, deployments, drain, forecast, netinfo, ssh_vault, supervisor, youtube
-from app.services.agent_client import agent_headers, file_url
+from app.services.agent_client import agent_headers, file_url, thumb_url
 from app.services.auth import ROLE_RANK, AccessError, _owner_id, load_current_user, require_role, role_of, seed_roles
 from app.services.ratelimit import login_limiter
 from app.services.security import DUMMY_HASH, ahash_password, averify_password
@@ -1987,6 +1987,31 @@ async def player(
             "is_fav": is_fav,
             "start_t": t if t and t > 0 else 0,
         },
+    )
+
+
+@router.get("/thumb/{item_id}", dependencies=[Depends(require_role("viewer"))])
+async def thumbnail(item_id: int, session: AsyncSession = Depends(get_session)):
+    """Proxy a cached JPEG thumbnail from the owning agent."""
+    item = await session.get(Item, item_id)
+    if item is None or item.worker_id is None:
+        raise HTTPException(status_code=404, detail="item not available")
+    worker = await session.get(Worker, item.worker_id)
+    if worker is None or not worker.agent_url:
+        raise HTTPException(status_code=404, detail="owning agent unknown")
+
+    url = thumb_url(worker.agent_url, item.external_id)
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=5.0)) as client:
+            resp = await client.get(url, headers=agent_headers())
+    except httpx.HTTPError:
+        raise HTTPException(status_code=404, detail="thumbnail unavailable")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=404, detail="thumbnail unavailable")
+    return Response(
+        content=resp.content,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "public, max-age=86400"},
     )
 
 
