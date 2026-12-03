@@ -489,7 +489,11 @@
   }
 
   function disconnectSsh() {
-    if (sshWs) { sshWs.close(); sshWs = null; }
+    if (sshWs) {
+      var old = sshWs;
+      sshWs = null;
+      old.close();
+    }
   }
 
   function connectSsh() {
@@ -503,13 +507,24 @@
     setSshStatus("подключение...", false);
 
     var proto = location.protocol === "https:" ? "wss:" : "ws:";
-    sshWs = new WebSocket(proto + "//" + location.host + "/ws/servers/" + encodeURIComponent(wid) + "/ssh");
+    var ws = new WebSocket(proto + "//" + location.host + "/ws/servers/" + encodeURIComponent(wid) + "/ssh");
+    sshWs = ws;
+    var isReady = false;
+    var timer = setTimeout(function () {
+      if (sshWs === ws && !isReady) {
+        setSshStatus("таймаут", false);
+        term.writeln("\r\n\x1b[31mТаймаут подключения. Нажмите «Подключиться» ещё раз.\x1b[0m");
+        ws.close();
+      }
+    }, 12000);
+
     document.getElementById("ssh-connect-btn").hidden = true;
     document.getElementById("ssh-disconnect-btn").hidden = false;
 
-    sshWs.onopen = function () {
+    ws.onopen = function () {
+      if (sshWs !== ws) return;
       var mode = document.getElementById("con-auth-mode").value;
-      sshWs.send(JSON.stringify({
+      ws.send(JSON.stringify({
         ssh_host: document.getElementById("con-host").value.trim(),
         ssh_port: parseInt(document.getElementById("con-port").value || "22", 10),
         ssh_user: document.getElementById("con-user").value.trim() || "root",
@@ -519,23 +534,39 @@
         rows: term.rows || 24
       }));
     };
-    sshWs.onmessage = function (ev) {
+    ws.onmessage = function (ev) {
+      if (sshWs !== ws) return;
       var msg = JSON.parse(ev.data);
       if (msg.type === "ready") {
+        isReady = true;
+        clearTimeout(timer);
+        term.clear();
         setSshStatus("подключено", true);
         term.focus();
       } else if (msg.type === "output") {
         term.write(msg.data);
       } else if (msg.type === "error") {
+        clearTimeout(timer);
         setSshStatus("ошибка", false);
         term.writeln("\r\n\x1b[31m" + msg.message + "\x1b[0m");
       }
     };
-    sshWs.onclose = function () {
+    ws.onerror = function () {
+      if (sshWs !== ws) return;
+      clearTimeout(timer);
+      setSshStatus("ошибка", false);
+      term.writeln("\r\n\x1b[31mОшибка WebSocket-соединения.\x1b[0m");
+    };
+    ws.onclose = function (ev) {
+      clearTimeout(timer);
+      if (sshWs !== ws) return;
       setSshStatus("не подключено", false);
       document.getElementById("ssh-connect-btn").hidden = false;
       document.getElementById("ssh-disconnect-btn").hidden = true;
       sshWs = null;
+      if (!isReady && ev && ev.code && ev.code !== 1000) {
+        term.writeln("\r\n\x1b[31mСоединение закрыто (код " + ev.code + ").\x1b[0m");
+      }
     };
   }
 

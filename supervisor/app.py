@@ -490,6 +490,7 @@ def open_exec_pty(service: str, cols: int, rows: int) -> tuple[str, socket.socke
         raise RuntimeError("Docker exec upgrade failed")
     dsock.settimeout(None)
     docker("POST", f"/exec/{eid}/resize?h={rows}&w={cols}")
+    log.info("exec %s started for %s (%dx%d)", eid[:12], service, cols, rows)
     return eid, dsock, rest
 
 
