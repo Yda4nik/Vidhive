@@ -39,7 +39,7 @@ from app.api.workers import delete_worker
 from app.db.models import AgentDeployment, Invite, RoleModel, User, UserRole
 from app.services import deployer, deployments, drain, forecast, netinfo, ssh_vault, supervisor, youtube
 from app.services.agent_client import agent_headers, file_url, thumb_url
-from app.services.auth import ROLE_RANK, AccessError, _owner_id, load_current_user, require_role, role_of, seed_roles
+from app.services.auth import ROLE_RANK, AccessError, _owner_id as _auth_owner_id, load_current_user, require_role, role_of, seed_roles
 from app.services.ratelimit import login_limiter
 from app.services.security import DUMMY_HASH, ahash_password, averify_password
 from app.core.config import get_settings
@@ -480,7 +480,7 @@ async def _ws_authorize_admin(websocket: WebSocket) -> bool:
     if get_settings().restrict_public and netinfo.is_public(websocket):
         mode = (get_settings().public_admin or "none").strip().lower()
         if mode == "owner":
-            return user.id == await _owner_id()
+            return user.id == await _auth_owner_id()
         if mode != "any":
             return False
     return True

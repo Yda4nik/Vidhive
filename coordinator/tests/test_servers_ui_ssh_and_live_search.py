@@ -223,3 +223,37 @@ def test_library_renders_youtube_grid_and_thumb_proxy(client):
     assert tr.status_code == 200
     assert tr.headers["content-type"] == "image/jpeg"
     assert tr.content == b"\xff\xd8\xff\xe0jpeg"
+
+
+def test_ssh_ws_works_over_public_link_for_owner(client, monkeypatch):
+    """Regression: _ws_authorize_admin must call auth._owner_id() without shadowing."""
+    import asyncio
+    from app.core.config import get_settings
+
+    monkeypatch.setenv("VIDHIVE_RESTRICT_PUBLIC", "true")
+    monkeypatch.setenv("VIDHIVE_PUBLIC_ADMIN", "owner")
+    monkeypatch.setenv("VIDHIVE_SUPERVISOR_URL", "http://supervisor:8200")
+    get_settings.cache_clear()
+
+    wid = client.post(
+        "/api/workers/register",
+        json={"name": "agent-01", "agent_url": "http://a1:8100"},
+    ).json()["id"]
+
+    async def fake_read(_n=4096):
+        await asyncio.sleep(5)
+        return b""
+
+    fake_reader = MagicMock(read=fake_read)
+    fake_writer = MagicMock()
+
+    with (
+        patch("app.web.router.netinfo.is_public", return_value=True),
+        patch(
+            "app.web.router.supervisor.open_exec_pty",
+            new=AsyncMock(return_value=("exec1", fake_reader, fake_writer, b"")),
+        ),
+    ):
+        with client.websocket_connect(f"/ws/servers/{wid}/ssh") as ws:
+            ws.send_text(json.dumps({"cols": 80, "rows": 24}))
+            assert ws.receive_json() == {"type": "ready"}
