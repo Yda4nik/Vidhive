@@ -132,7 +132,7 @@ else
   $SUDO pkill -F "${INSTALL_DIR}/agent.pid" 2>/dev/null || true
   # shellcheck disable=SC1090
   set -a; . "${ENV_FILE}"; set +a
-  ( cd "${INSTALL_DIR}/agent" && $SUDO nohup ${START_CMD} >/var/log/vidhive-agent.log 2>&1 & echo $! | $SUDO tee "${INSTALL_DIR}/agent.pid" >/dev/null )
+  ( cd "${INSTALL_DIR}/agent" && $SUDO nohup ${START_CMD} </dev/null >/var/log/vidhive-agent.log 2>&1 & echo $! | $SUDO tee "${INSTALL_DIR}/agent.pid" >/dev/null )
 fi
 
 step "Done. Agent '${VIDHIVE_WORKER_NAME}' should register with the coordinator shortly."
