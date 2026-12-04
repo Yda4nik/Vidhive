@@ -132,7 +132,16 @@ else
   $SUDO pkill -F "${INSTALL_DIR}/agent.pid" 2>/dev/null || true
   # shellcheck disable=SC1090
   set -a; . "${ENV_FILE}"; set +a
-  ( cd "${INSTALL_DIR}/agent" && $SUDO nohup ${START_CMD} </dev/null >/var/log/vidhive-agent.log 2>&1 & echo $! | $SUDO tee "${INSTALL_DIR}/agent.pid" >/dev/null )
+  (
+    cd "${INSTALL_DIR}/agent"
+    if command -v setsid >/dev/null 2>&1; then
+      $SUDO setsid -f ${START_CMD} </dev/null >/var/log/vidhive-agent.log 2>&1
+    else
+      $SUDO nohup ${START_CMD} </dev/null >/var/log/vidhive-agent.log 2>&1 &
+    fi
+  )
+  sleep 1
+  pgrep -f "uvicorn app.main:app.*--port ${AGENT_PORT}" | head -n 1 | $SUDO tee "${INSTALL_DIR}/agent.pid" >/dev/null || true
 fi
 
 step "Done. Agent '${VIDHIVE_WORKER_NAME}' should register with the coordinator shortly."
