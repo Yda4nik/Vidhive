@@ -1,0 +1,55 @@
+---
+- name: Tear down Vidhive agent from remote Linux host
+  hosts: vidhive_target
+  gather_facts: false
+  become: "{{ (ansible_user | default('root')) != 'root' }}"
+  vars:
+    install_dir: "{{ env.INSTALL_DIR | default('/opt/vidhive') }}"
+    service_name: "{{ env.SERVICE_NAME | default('vidhive-agent') }}"
+    env_file: "/etc/vidhive-agent.env"
+    vidhive_storage_path: "{{ env.STORAGE_PATH | default('/var/lib/vidhive/videos') }}"
+
+  pre_tasks:
+    - name: Validate paths before removal
+      ansible.builtin.assert:
+        that:
+          - "'vidhive' in install_dir"
+          - "'vidhive' in vidhive_storage_path"
+          - "'..' not in install_dir"
+          - "'..' not in vidhive_storage_path"
+        fail_msg: "Refusing unsafe removal path"
+
+  tasks:
+    - name: Check if systemd is running
+      ansible.builtin.stat:
+        path: /run/systemd/system
+      register: systemd_dir
+
+    - name: Stop and disable systemd service
+      when: systemd_dir.stat.exists
+      ansible.builtin.systemd:
+        name: "{{ service_name }}"
+        enabled: false
+        state: stopped
+      ignore_errors: true
+
+    - name: Remove systemd unit file
+      ansible.builtin.file:
+        path: "/etc/systemd/system/{{ service_name }}.service"
+        state: absent
+
+    - name: Kill background agent process if running
+      ansible.builtin.shell: |
+        pkill -F "{{ install_dir }}/agent.pid" 2>/dev/null || true
+        pkill -f "uvicorn app.main:app" 2>/dev/null || true
+      changed_when: false
+
+    - name: Remove agent files, config, and storage
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ env_file }}"
+        - "{{ install_dir }}"
+        - "{{ vidhive_storage_path }}"
+        - "/var/log/vidhive-agent.log"

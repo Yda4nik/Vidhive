@@ -1,0 +1,150 @@
+---
+- name: Deploy Vidhive agent to remote Linux host
+  hosts: vidhive_target
+  gather_facts: false
+  become: "{{ (ansible_user | default('root')) != 'root' }}"
+  vars:
+    repo_url: "https://github.com/Yda4nik/Vidhive.git"
+    install_dir: "{{ env.INSTALL_DIR | default('/opt/vidhive') }}"
+    service_name: "{{ env.SERVICE_NAME | default('vidhive-agent') }}"
+    env_file: "/etc/vidhive-agent.env"
+    vidhive_storage_path: "{{ env.VIDHIVE_STORAGE_PATH | default('/var/lib/vidhive/videos') }}"
+    vidhive_agent_port: "{{ env.VIDHIVE_AGENT_PORT | default('8100') }}"
+
+  pre_tasks:
+    - name: Validate storage path safety
+      ansible.builtin.assert:
+        that:
+          - "'vidhive' in vidhive_storage_path"
+          - "vidhive_storage_path.startswith('/')"
+          - "'..' not in vidhive_storage_path"
+        fail_msg: "Refusing unsafe storage path {{ vidhive_storage_path }}"
+
+    - name: Ensure Python 3 is installed on target host
+      ansible.builtin.raw: |
+        if ! command -v python3 >/dev/null 2>&1; then
+          if command -v apt-get >/dev/null 2>&1; then apt-get update -y && apt-get install -y python3;
+          elif command -v dnf >/dev/null 2>&1; then dnf install -y python3;
+          elif command -v yum >/dev/null 2>&1; then yum install -y python3;
+          elif command -v apk >/dev/null 2>&1; then apk add --no-cache python3;
+          fi
+        fi
+      changed_when: false
+
+    - name: Gather system facts
+      ansible.builtin.setup:
+
+  tasks:
+    - name: Install system packages (Debian/Ubuntu)
+      ansible.builtin.apt:
+        name:
+          - python3
+          - python3-venv
+          - python3-pip
+          - ffmpeg
+          - git
+        state: present
+        update_cache: true
+      when: ansible_os_family == "Debian"
+
+    - name: Install system packages (non-Debian)
+      ansible.builtin.package:
+        name:
+          - python3
+          - python3-pip
+          - ffmpeg
+          - git
+        state: present
+      when: ansible_os_family != "Debian"
+
+    - name: Clone or update Vidhive repository
+      ansible.builtin.git:
+        repo: "{{ repo_url }}"
+        dest: "{{ install_dir }}"
+        version: main
+        depth: 1
+        force: true
+
+    - name: Install common package into virtualenv
+      ansible.builtin.pip:
+        name: "{{ install_dir }}/common"
+        virtualenv: "{{ install_dir }}/.venv"
+        virtualenv_command: python3 -m venv
+
+    - name: Install agent Python dependencies
+      ansible.builtin.pip:
+        requirements: "{{ install_dir }}/agent/requirements.txt"
+        virtualenv: "{{ install_dir }}/.venv"
+
+    - name: Ensure video storage directory exists
+      ansible.builtin.file:
+        path: "{{ vidhive_storage_path }}"
+        state: directory
+        mode: "0755"
+
+    - name: Write agent environment file
+      ansible.builtin.copy:
+        dest: "{{ env_file }}"
+        mode: "0600"
+        content: |
+          VIDHIVE_COORDINATOR_URL={{ env.VIDHIVE_COORDINATOR_URL }}
+          VIDHIVE_WORKER_NAME={{ env.VIDHIVE_WORKER_NAME }}
+          VIDHIVE_AGENT_URL={{ env.VIDHIVE_AGENT_URL }}
+          VIDHIVE_AGENT_PORT={{ vidhive_agent_port }}
+          VIDHIVE_THREADS={{ env.VIDHIVE_THREADS | default('8') }}
+          VIDHIVE_STORAGE_PATH={{ vidhive_storage_path }}
+          VIDHIVE_AGENT_TOKEN={{ env.VIDHIVE_AGENT_TOKEN | default('') }}
+          VIDHIVE_TARGET_TEMPLATE={{ env.VIDHIVE_TARGET_TEMPLATE | default('http://kinescope.io/{id}') }}
+
+    - name: Check if systemd is running
+      ansible.builtin.stat:
+        path: /run/systemd/system
+      register: systemd_dir
+
+    - name: Configure and start systemd service
+      when: systemd_dir.stat.exists
+      block:
+        - name: Install systemd unit
+          ansible.builtin.copy:
+            dest: "/etc/systemd/system/{{ service_name }}.service"
+            mode: "0644"
+            content: |
+              [Unit]
+              Description=Vidhive agent
+              After=network-online.target
+              Wants=network-online.target
+
+              [Service]
+              Type=simple
+              WorkingDirectory={{ install_dir }}/agent
+              EnvironmentFile={{ env_file }}
+              ExecStart={{ install_dir }}/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port {{ vidhive_agent_port }}
+              Restart=always
+              RestartSec=3
+
+              [Install]
+              WantedBy=multi-user.target
+
+        - name: Enable and restart Vidhive agent service
+          ansible.builtin.systemd:
+            name: "{{ service_name }}"
+            daemon_reload: true
+            enabled: true
+            state: restarted
+
+    - name: Start agent in background when systemd is absent
+      when: not systemd_dir.stat.exists
+      ansible.builtin.shell: |
+        set -euo pipefail
+        pkill -F "{{ install_dir }}/agent.pid" 2>/dev/null || true
+        set -a; . "{{ env_file }}"; set +a
+        cd "{{ install_dir }}/agent"
+        if command -v setsid >/dev/null 2>&1; then
+          setsid -f "{{ install_dir }}/.venv/bin/uvicorn" app.main:app --host 0.0.0.0 --port "{{ vidhive_agent_port }}" </dev/null >/var/log/vidhive-agent.log 2>&1
+        else
+          nohup "{{ install_dir }}/.venv/bin/uvicorn" app.main:app --host 0.0.0.0 --port "{{ vidhive_agent_port }}" </dev/null >/var/log/vidhive-agent.log 2>&1 &
+        fi
+        sleep 1
+        pgrep -f "uvicorn app.main:app.*--port {{ vidhive_agent_port }}" | head -n 1 > "{{ install_dir }}/agent.pid" || true
+      args:
+        executable: /bin/bash

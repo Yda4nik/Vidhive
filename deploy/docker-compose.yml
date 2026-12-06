@@ -117,9 +117,9 @@ services:
       - ./vpn/awg0.conf:/etc/amnezia/amneziawg/awg0.conf
     networks: [vidhive]
 
-  # Controllable stand-in for the target service, for safe end-to-end runs
-  # (spec sections 20 and 23). Returns 200+video / 404 / 403 / 429 / 500 by id.
+  # Optional controllable stand-in for testing (start with: docker compose --profile mock up -d mock).
   mock:
+    profiles: ["mock"]
     restart: unless-stopped
     build:
       context: ..
@@ -130,86 +130,9 @@ services:
       - "8090:8090"
     networks: [vidhive]
 
-  agent-01:
-    restart: unless-stopped
-    build:
-      context: ..
-      dockerfile: agent/Dockerfile
-    environment:
-      VIDHIVE_COORDINATOR_URL: http://coordinator:8000
-      # Point at the mock service for safe end-to-end runs; defaults to the real target.
-      VIDHIVE_TARGET_TEMPLATE: ${TARGET_TEMPLATE:-http://kinescope.io/{id}}
-      VIDHIVE_RATE_LIMIT_RPS: ${RATE_LIMIT_RPS:-10}
-      VIDHIVE_WORKER_NAME: agent-01
-      # Internet traffic through a VPN gateway container (e.g. 172.16.1.250); empty = direct.
-      VIDHIVE_EGRESS_GATEWAY: ${VIDHIVE_EGRESS_GATEWAY:-}
-      # Threads: AGENT_THREADS sets all servers at once, AGENT_0N_THREADS
-      # overrides one (individual wins over global — spec section 4).
-      VIDHIVE_THREADS: ${AGENT_01_THREADS:-${AGENT_THREADS:-34}}
-      VIDHIVE_STORAGE_PATH: /data/videos
-      VIDHIVE_AGENT_TOKEN: ${VIDHIVE_AGENT_TOKEN:-}
-    cap_add: [NET_ADMIN]   # only used to move the default route when an egress gateway is set
-    volumes:
-      - videos-01:/data/videos
-    depends_on:
-      coordinator:
-        condition: service_healthy
-    networks: [vidhive]
-
-  agent-02:
-    restart: unless-stopped
-    build:
-      context: ..
-      dockerfile: agent/Dockerfile
-    environment:
-      VIDHIVE_COORDINATOR_URL: http://coordinator:8000
-      # Point at the mock service for safe end-to-end runs; defaults to the real target.
-      VIDHIVE_TARGET_TEMPLATE: ${TARGET_TEMPLATE:-http://kinescope.io/{id}}
-      VIDHIVE_RATE_LIMIT_RPS: ${RATE_LIMIT_RPS:-10}
-      VIDHIVE_WORKER_NAME: agent-02
-      # Internet traffic through a VPN gateway container (e.g. 172.16.1.250); empty = direct.
-      VIDHIVE_EGRESS_GATEWAY: ${VIDHIVE_EGRESS_GATEWAY:-}
-      VIDHIVE_THREADS: ${AGENT_02_THREADS:-${AGENT_THREADS:-33}}
-      VIDHIVE_STORAGE_PATH: /data/videos
-      VIDHIVE_AGENT_TOKEN: ${VIDHIVE_AGENT_TOKEN:-}
-    cap_add: [NET_ADMIN]   # only used to move the default route when an egress gateway is set
-    volumes:
-      - videos-02:/data/videos
-    depends_on:
-      coordinator:
-        condition: service_healthy
-    networks: [vidhive]
-
-  agent-03:
-    restart: unless-stopped
-    build:
-      context: ..
-      dockerfile: agent/Dockerfile
-    environment:
-      VIDHIVE_COORDINATOR_URL: http://coordinator:8000
-      # Point at the mock service for safe end-to-end runs; defaults to the real target.
-      VIDHIVE_TARGET_TEMPLATE: ${TARGET_TEMPLATE:-http://kinescope.io/{id}}
-      VIDHIVE_RATE_LIMIT_RPS: ${RATE_LIMIT_RPS:-10}
-      VIDHIVE_WORKER_NAME: agent-03
-      # Internet traffic through a VPN gateway container (e.g. 172.16.1.250); empty = direct.
-      VIDHIVE_EGRESS_GATEWAY: ${VIDHIVE_EGRESS_GATEWAY:-}
-      VIDHIVE_THREADS: ${AGENT_03_THREADS:-${AGENT_THREADS:-33}}
-      VIDHIVE_STORAGE_PATH: /data/videos
-      VIDHIVE_AGENT_TOKEN: ${VIDHIVE_AGENT_TOKEN:-}
-    cap_add: [NET_ADMIN]   # only used to move the default route when an egress gateway is set
-    volumes:
-      - videos-03:/data/videos
-    depends_on:
-      coordinator:
-        condition: service_healthy
-    networks: [vidhive]
-
 networks:
   vidhive:
 
 volumes:
   pgdata:
   supervisor-state:
-  videos-01:
-  videos-02:
-  videos-03:

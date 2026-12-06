@@ -129,3 +129,51 @@ def test_run_script_propagates_failure(monkeypatch):
     params = DeployParams("h", 22, "root", "K", env={})
     code = asyncio.run(deployer.run_script(params, "x", lambda _l: None))
     assert code == 3
+
+
+def test_run_playbook_invokes_ansible_playbook(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    def fake_connect(host, **kwargs):
+        return _FakeConn({}, [], 0)
+
+    class _FakeBytesStdout:
+        def __init__(self, lines):
+            self._lines = [l.encode("utf-8") + b"\n" for l in lines]
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if not self._lines:
+                raise StopAsyncIteration
+            return self._lines.pop(0)
+
+    captured = {}
+
+    async def fake_exec(*cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["env"] = kwargs.get("env", {})
+        proc = MagicMock()
+        proc.stdout = _FakeBytesStdout(["PLAY [Deploy Vidhive agent]", "ok: [vidhive_target]"])
+        proc.wait = AsyncMock(return_value=0)
+        return proc
+
+    monkeypatch.setattr(asyncssh, "connect", fake_connect)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    params = DeployParams(
+        ssh_host="10.0.0.5",
+        ssh_port=2222,
+        ssh_user="root",
+        ssh_password="pw",
+        env={"VIDHIVE_WORKER_NAME": "agent-remote", "VIDHIVE_COORDINATOR_URL": "http://c:8000"},
+    )
+    lines = []
+    code = asyncio.run(deployer.deploy(params, lines.append))
+
+    assert code == 0
+    assert captured["cmd"][0] == "ansible-playbook"
+    assert any("agent-deploy.yml" in str(a) for a in captured["cmd"])
+    assert captured["env"]["ANSIBLE_HOST_KEY_CHECKING"] == "False"
+    assert any("PLAY [Deploy Vidhive agent]" in l for l in lines)

@@ -8,8 +8,11 @@ is shell-quoted before it reaches the remote shell.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 import shlex
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -92,9 +95,91 @@ async def run_script(params: DeployParams, script_text: str, on_line: OnLine) ->
         return result.exit_status or 0
 
 
+def playbook_path(name: str) -> Path:
+    return _deploy_dir() / "ansible" / name
+
+
+async def _verify_host_fingerprint(params: DeployParams, on_line: OnLine) -> bool:
+    """Connect briefly to capture/verify the SSH host key fingerprint (TOFU)."""
+    connect_kwargs: dict = {
+        "port": params.ssh_port,
+        "username": params.ssh_user,
+        "known_hosts": None,
+        "connect_timeout": 15,
+    }
+    if params.ssh_password:
+        connect_kwargs["password"] = params.ssh_password
+    else:
+        connect_kwargs["client_keys"] = [asyncssh.import_private_key(params.ssh_key)]
+    async with asyncssh.connect(params.ssh_host, **connect_kwargs) as conn:
+        fp = _host_fingerprint(conn)
+        params.seen_fingerprint = fp
+        if fp:
+            on_line(f"Отпечаток SSH-ключа сервера: {fp}")
+        if params.expected_fingerprint and fp != params.expected_fingerprint:
+            on_line("ОШИБКА: отпечаток ключа сервера не совпадает с ожидаемым. Подключение остановлено: "
+                    "возможна подмена сервера. Ничего не выполнено.")
+            return False
+    return True
+
+
+async def run_playbook(params: DeployParams, playbook_name: str, on_line: OnLine) -> int:
+    """Run an Ansible playbook against the target host and stream its output."""
+    if not await _verify_host_fingerprint(params, on_line):
+        return 255
+
+    pb = playbook_path(playbook_name)
+    if not pb.exists():
+        on_line(f"ОШИБКА: playbook не найден: {pb}")
+        return 1
+
+    with tempfile.TemporaryDirectory(prefix="vidhive-ans-") as tmp:
+        tmp_dir = Path(tmp)
+        inv_path = tmp_dir / "inventory.ini"
+        vars_path = tmp_dir / "vars.json"
+
+        host_parts = [
+            "vidhive_target",
+            f"ansible_host={params.ssh_host}",
+            f"ansible_port={params.ssh_port}",
+            f"ansible_user={params.ssh_user}",
+        ]
+        if params.ssh_password:
+            host_parts.append(f"ansible_password={params.ssh_password}")
+        else:
+            key_path = tmp_dir / "id_key"
+            key_text = params.ssh_key.rstrip("\n") + "\n"
+            key_path.write_text(key_text, encoding="utf-8")
+            os.chmod(key_path, 0o600)
+            host_parts.append(f"ansible_ssh_private_key_file={key_path}")
+
+        inv_path.write_text(" ".join(host_parts) + "\n", encoding="utf-8")
+        vars_path.write_text(json.dumps({"env": params.env}), encoding="utf-8")
+
+        env = os.environ.copy()
+        env["ANSIBLE_HOST_KEY_CHECKING"] = "False"
+        env["ANSIBLE_FORCE_COLOR"] = "0"
+        env["PYTHONUNBUFFERED"] = "1"
+
+        on_line(f">>> Запуск Ansible ({pb.name}) для {params.ssh_user}@{params.ssh_host}:{params.ssh_port}...")
+        proc = await asyncio.create_subprocess_exec(
+            "ansible-playbook",
+            "-i", str(inv_path),
+            str(pb),
+            "-e", f"@{vars_path}",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            env=env,
+        )
+        assert proc.stdout is not None
+        async for raw in proc.stdout:
+            on_line(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
+        return await proc.wait()
+
+
 async def deploy(params: DeployParams, on_line: OnLine) -> int:
-    return await run_script(params, read_script("agent-bootstrap.sh"), on_line)
+    return await run_playbook(params, "agent-deploy.yml", on_line)
 
 
 async def teardown(params: DeployParams, on_line: OnLine) -> int:
-    return await run_script(params, read_script("agent-teardown.sh"), on_line)
+    return await run_playbook(params, "agent-teardown.yml", on_line)
